@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Memory } from '../src/answers.ts';
 import { loadConfig } from '../src/config.ts';
 import { assertResumeIsSafe, checkRewrite } from '../src/guard.ts';
 import { resumeHtml } from '../src/render.ts';
@@ -75,7 +76,7 @@ test('a resume with pay details is refused, and HTML is escaped', () => {
 test('the store recognises the same role from two boards', () => {
   const store = new Store(':memory:');
   const verdict = { ok: true, reasons: [], flags: [] };
-  store.add({ ...job, company: 'Good Co Pvt Ltd' }, verdict, { total: 80, matched: [], missing: [] }, 'matched');
+  store.add({ ...job, company: 'Good Co Pvt Ltd' }, verdict, { total: 80, matched: [], missing: [], coverage: 1 }, 'matched');
   assert.ok(store.has({ ...job, id: 'other', company: 'Good Co', title: 'NEXT.JS  engineer' }));
   assert.equal(store.list('matched').length, 1);
   store.close();
@@ -83,7 +84,7 @@ test('the store recognises the same role from two boards', () => {
 
 test('Telegram: caption is escaped, and only taps from your own chat count', async (t) => {
   const store = new Store(':memory:');
-  store.add(job, { ok: true, reasons: [], flags: ['Salary not listed'] }, { total: 80, matched: ['Next.js'], missing: ['Python'] }, 'sent');
+  store.add(job, { ok: true, reasons: [], flags: ['Salary not listed'] }, { total: 80, matched: ['Next.js'], missing: ['Python'], coverage: 0.5 }, 'sent');
   const row = store.list('sent')[0]!;
   assert.ok(jobCaption(row, settings).includes('A &amp; &lt;B&gt;'));
   assert.ok(jobCaption(row, settings).length < 1024);
@@ -91,7 +92,7 @@ test('Telegram: caption is escaped, and only taps from your own chat count', asy
   const tap = (update_id: number, chat: number, data: string) => ({ update_id, callback_query: { id: 'q', data, message: { message_id: 1, chat: { id: chat } } } });
   const updates = [tap(5, 999, `no:${row.key}`), tap(6, 42, `ok:${row.key}`)];
   t.mock.method(globalThis, 'fetch', async (url: string) => Response.json({ ok: true, result: url.endsWith('getUpdates') ? updates : true }));
-  assert.equal(await new Telegram('token', '42').readTaps(store), 1);
+  assert.equal(await new Telegram('token', '42').readUpdates(store, new Memory('.')), 1);
   assert.equal(store.list('approved').length, 1);
   assert.equal(store.get('telegram_offset'), '7');
   store.close();

@@ -38,7 +38,8 @@ export function yearsRequired(text: string): number | undefined {
   return most;
 }
 
-export function checkJob(job: Job, s: Settings, now = new Date()): Verdict {
+/** `stackFits` lets an unusual job title through when the technology and the listed pay are right. */
+export function checkJob(job: Job, s: Settings, now = new Date(), stackFits = false): Verdict {
   const reasons: string[] = [];
   const flags: string[] = [];
   const matches = (patterns: string[]) => patterns.some((p) => new RegExp(p, 'i').test(job.title));
@@ -46,7 +47,13 @@ export function checkJob(job: Job, s: Settings, now = new Date()): Verdict {
   const key = companyKey(job.company);
   if (s.blockedCompanies.some((c) => ` ${key} `.includes(` ${companyKey(c)} `))) reasons.push('Blocked company');
 
-  if (matches(s.titleExclude) || !matches(s.titleInclude)) reasons.push('Role does not match');
+  const lpa = toLpa(job.salary, s.fxToInr);
+  const top = lpa?.max ?? lpa?.min;
+  if (matches(s.titleNever)) reasons.push('Level or type of role does not fit');
+  else if (matches(s.titleExclude) || !matches(s.titleInclude)) {
+    if (stackFits && top !== undefined && top >= s.minSalaryLpa) flags.push('Different job title, but your stack and pay match');
+    else reasons.push('Role does not match');
+  }
 
   if (/part|contract|temp|intern|freelance|volunteer/i.test(`${job.employmentType ?? ''}`)) {
     reasons.push(`Not full time (${job.employmentType})`);
@@ -75,8 +82,6 @@ export function checkJob(job: Job, s: Settings, now = new Date()): Verdict {
     else reasons.push('Ad limits the role to another country');
   }
 
-  const lpa = toLpa(job.salary, s.fxToInr);
-  const top = lpa?.max ?? lpa?.min;
   if (top === undefined) flags.push('Salary not listed');
   else if (top < s.minSalaryLpa) reasons.push(`Pays ${formatLpa(lpa)}`);
 

@@ -1,7 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TECH_NAMES } from './tech.ts';
-import type { Profile, Settings } from './types.ts';
+import type { AutoSettings, Profile, Settings } from './types.ts';
+
+const NEVER = ['\\bintern', 'trainee', 'fresher', '\\bjunior\\b', '\\btrainer\\b', '\\bmanager\\b', '\\bdirector\\b', '\\bhead of\\b', '\\bvp\\b', '\\bprincipal\\b', '\\bstaff\\b', '\\bsales\\b', 'recruiter'];
+const AUTO: AutoSettings = { mode: 'ask', minScore: 75, dailyMax: 5, companyGapDays: 60, agreeToPrivacyNotice: false };
 
 function read<T>(dir: string, file: string): T {
   const path = join(dir, file);
@@ -17,8 +20,10 @@ export interface Config { profile: Profile; settings: Settings }
 
 export function loadConfig(dir: string): Config {
   const profile = read<Profile>(dir, 'profile.json');
-  const settings = read<Settings>(dir, 'settings.json');
-  for (const p of [...settings.titleInclude, ...settings.titleExclude]) new RegExp(p); // fail early on a typo
+  const saved = read<Settings>(dir, 'settings.json');
+  const settings: Settings = { ...saved, titleNever: saved.titleNever ?? NEVER, auto: { ...AUTO, ...saved.auto } };
+  if (!['off', 'ask', 'on'].includes(settings.auto.mode)) throw new Error('settings.json: auto.mode must be "off", "ask" or "on"');
+  for (const p of [...settings.titleInclude, ...settings.titleExclude, ...settings.titleNever]) new RegExp(p); // fail early on a typo
   return { profile, settings };
 }
 

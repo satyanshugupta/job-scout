@@ -30,7 +30,8 @@ export function parseGreenhouse(board: string, data: unknown): Job[] {
     company: r.company_name ?? pretty(board),
     title: title(r.title),
     url: r.absolute_url,
-    applyUrl: r.absolute_url,
+    // The company may show its own page at absolute_url. This address is always the plain form.
+    applyUrl: `https://job-boards.greenhouse.io/${board}/jobs/${r.id}`,
     description: htmlToText(r.content ?? ''),
     locations: (r.location?.name ?? '').split(';').map((l) => l.trim()).filter(Boolean),
     workplace: 'unknown',

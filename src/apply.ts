@@ -44,6 +44,10 @@ export async function apply(cfg: Config, dir: string, store: Store): Promise<voi
 
   const askPerson: AskPerson = async (field, why) => {
     console.log(`\n  ? ${field.label}\n    ${why}`);
+    if (field.kind === 'checkboxes') {
+      console.log('    Tick the right boxes in the browser.');
+      return undefined;
+    }
     if (field.options) {
       field.options.forEach((o, i) => console.log(`    ${i + 1}. ${o}`));
       const n = Number(await rl.question('    Number (Enter to do it yourself): '));

@@ -20,7 +20,7 @@ export interface Answers {
   skillYears: Record<string, number | null>;
 }
 
-export type Kind = 'text' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'combobox' | 'file';
+export type Kind = 'text' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'checkboxes' | 'buttons' | 'combobox' | 'file';
 
 export interface Field {
   kind: Kind;
@@ -31,21 +31,25 @@ export interface Field {
 
 export type Decision =
   | { do: 'fill'; value: string }
+  /** Several choices from a "select all that apply" list. */
+  | { do: 'tick'; values: string[] }
   | { do: 'ask'; why: string }
   /** For you alone: secrets, personal details and legal consent. Never asked for or stored. */
-  | { do: 'leave'; why: string };
+  | { do: 'leave'; why: string; consent?: boolean };
 
 export interface Context {
   profile: Profile;
   answers: Answers;
   job: Job;
   learned: Record<string, string>;
+  /** You agreed to this form's notices, by tapping ✅ on its picture or in settings.json. */
+  agree?: boolean;
   now?: Date;
 }
 
 const SECRET = /password|passcode|\botp\b|one[\s-]time|verification code|captcha|aadhaa?r|\bpan\b|passport|social security|\bssn\b|national id|\bbank|account number|card number|\bcvv\b|\bdob\b|\bbirth/i;
 const PERSONAL = /\bgender|\bsex\b|\brace\b|ethnic|hispanic|latin[oax]\b|veteran|disabilit|pronoun|religio|\bcaste|sexual|orientation|marital|\bage\b|\bmedical|\bhealth condition/i;
-const CONSENT = /\bi (?:agree|consent|accept|certify|confirm|acknowledge|understand|declare)|terms (?:of|and|&)|privacy (?:policy|notice)|\bgdpr\b/i;
+const CONSENT = /\bi (?:agree|consent|accept|certify|confirm|acknowledge|understand|declare)|terms (?:of|and|&)|privacy (?:policy|notice)|\bgdpr\b|your (?:understanding and )?agreement|personal data/i;
 
 export const normalise = (label: string) => label.toLowerCase().replace(/[^a-z0-9+#]+/g, ' ').trim();
 
@@ -112,17 +116,33 @@ export function decide(f: Field, c: Context): Decision {
   const { profile: p, answers: a } = c;
   if (SECRET.test(l)) return { do: 'leave', why: 'Private detail' };
   if (PERSONAL.test(l)) return { do: 'leave', why: 'Personal question, your choice' };
-  if (CONSENT.test(l)) return { do: 'leave', why: 'Read it and agree yourself' };
+  if (CONSENT.test(l)) {
+    if (c.agree && f.required && f.kind === 'checkbox') return fill('agree');
+    if (c.agree && f.required && f.options) return pick(f.options, (o) => /^\s*(yes\b|i (agree|consent|accept|acknowledge)|agree|accept)/i.test(o), 'Read it and agree yourself');
+    return { do: 'leave', why: 'Read it and agree yourself', consent: f.kind === 'checkbox' || !!f.options };
+  }
   if (f.kind === 'checkbox') return { do: 'leave', why: 'Tick it yourself if it applies' };
 
   if (f.kind === 'file') {
-    return /cover|transcript|portfolio|photo|certificate/i.test(l) && !/resume|\bcv\b/i.test(l)
-      ? { do: 'leave', why: 'Not the resume' }
-      : fill('resume');
+    if (/auto-?\s?fill|parse|import/i.test(l)) return { do: 'leave', why: 'Autofill tool, not the resume box' };
+    return /resume|curriculum|\bcv\b/i.test(l) ? fill('resume') : { do: 'leave', why: 'Not the resume' };
   }
 
   const saved = c.learned[normalise(l)];
   if (saved !== undefined) return text(f, saved, `Your saved answer "${saved}" is not one of the choices`);
+
+  if (f.kind === 'checkboxes') {
+    const told = c.learned[normalise(l)]?.split('\n').filter((v) => f.options?.includes(v));
+    if (told?.length) return { do: 'tick', values: told };
+    const known = (o: string) => {
+      const tech = [...findTech(o)];
+      return tech.length > 0 && tech.every((t) => (a.skillYears[t] ?? 0) > 0);
+    };
+    const unsure = (f.options ?? []).filter((o) => [...findTech(o)].some((t) => a.skillYears[t] === null));
+    if (!/language|technolog|framework|tool|skill|stack|database|cloud/i.test(l) || unsure.length) return ask('Choose all that apply');
+    const values = (f.options ?? []).filter(known);
+    return values.length ? { do: 'tick', values } : ask('Choose all that apply');
+  }
 
   const [first = '', ...rest] = p.name.split(' ');
   const link = (host: string) => p.contact.links.find((u) => u.includes(host));
@@ -132,7 +152,7 @@ export function decide(f: Field, c: Context): Decision {
   if (/linked\s?in/i.test(l)) return text(f, link('linkedin.com'), 'No LinkedIn link in your profile');
   if (/git\s?hub/i.test(l)) return text(f, link('github.com'), 'No GitHub link in your profile');
   if (/portfolio|website|personal site/i.test(l)) return ask('No portfolio link in your profile');
-  if (/\b(first|given)\s+name/i.test(l)) return fill(first);
+  if (/\b(first|given)\s+name|name you(?:'|’)?d prefer/i.test(l)) return fill(first);
   if (/\b(last|family)\s+name|surname/i.test(l)) return fill(rest.join(' '));
   if (/^(?:your\s+)?(?:full\s+|legal\s+|candidate\s+)*name\b(?!.*\b(?:company|employer|reference|referr))/i.test(l.trim())) return fill(p.name);
   if (/current\s+(?:company|employer|organi[sz]ation)/i.test(l)) return text(f, p.employment.company, 'Current company');
@@ -168,15 +188,22 @@ export function decide(f: Field, c: Context): Decision {
   }
 
   const home = new RegExp(`\\b${a.workCountry}\\b`, 'i');
+  // "Sponsorship to stay where you live now" is about your own country.
+  if (/sponsor/i.test(l) && (home.test(l) || /current (?:location|country)|where you (?:live|reside)|remain in/i.test(l))) {
+    return yesNo(f, a.authorisedInWorkCountry === null ? null : !a.authorisedInWorkCountry, 'Sponsorship');
+  }
   if (/sponsor/i.test(l)) return ask('Sponsorship depends on the country, so check the wording');
   if (/authori[sz]ed|legally|right to work|eligible to work|work permit/i.test(l)) {
     return home.test(l) ? yesNo(f, a.authorisedInWorkCountry, 'Work authorisation') : ask(`It does not say ${a.workCountry}, so check the country`);
   }
   if (/relocat/i.test(l)) return yesNo(f, a.openToRelocate, 'Relocation is not in answers.json');
   if (/time\s?zone|overlap|shift|working hours/i.test(l)) return yesNo(f, a.anyTimeZone, 'Check the hours it asks for');
-  if (/^(?:current\s+)?country(?: of residence)?\W*$/i.test(l.trim())) return text(f, a.workCountry, 'Country');
-  if (/^(?:your\s+)?(?:current\s+)?(?:city|location)\b/i.test(l.trim())) return text(f, p.contact.location, `You are in ${p.contact.location}`);
-  if (/how did you (?:hear|find)|where did you (?:hear|find)/i.test(l)) return text(f, c.job.source, 'Choose where you found it');
+  if (/^(?:current\s+)?country(?: of residence)?\W*$|country of residence|(?:which|what) country (?:do|are|will) you/i.test(l.trim())) return text(f, a.workCountry, 'Country');
+  if (/^(?:your\s+)?(?:current\s+)?(?:city|location)\b|what city|where (?:are you|do you) (?:based|located|live|reside)/i.test(l.trim())) return text(f, p.contact.location, `You are in ${p.contact.location}`);
+  if (/how(?:'|’)?d(?:id)? you (?:hear|find)|where did you (?:hear|find)/i.test(l)) {
+    if (f.options) return pick(f.options, (o) => normalise(o) === normalise(c.job.source) || /\bjob (?:board|site)\b/i.test(o), 'Choose where you found it');
+    return fill(`${c.job.source} job board`);
+  }
 
   return ask('New question');
 }

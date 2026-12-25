@@ -2,14 +2,20 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { loadAnswers } from './answers.ts';
+import { loadAnswers, Memory } from './answers.ts';
 import { apply } from './apply.ts';
+import { autoApply, type AutoResult } from './auto.ts';
 import { loadConfig, unknownTags, type Config } from './config.ts';
+import { findDirect, learnedBoards } from './direct.ts';
 import { checkJob } from './filter.ts';
 import { geminiClient, type AskJson } from './gemini.ts';
+import { adjust, learn, summary } from './learn.ts';
 import { openBrowser, writePdf } from './render.ts';
 import { formatLpa, toLpa } from './salary.ts';
-import { scoreJob } from './score.ts';
+import { schedule } from './schedule.ts';
+import { fitsStack, scoreJob } from './score.ts';
+import { getJson, type GetJson } from './sources/http.ts';
+import { isAutoSite } from './submit.ts';
 import { fetchAll } from './sources/index.ts';
 import { Store, type Status } from './store.ts';
 import { tailorResume } from './tailor.ts';
@@ -21,9 +27,12 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const HELP = `Usage: npm run scout -- <command>
 
   doctor            check your setup
-  run               find jobs, tailor resumes and send them to Telegram
-  apply             open approved jobs and fill in their forms (you press Submit)
-  list [status]     show jobs: matched, ready, sent, approved, applied, skipped, rejected
+  run               find jobs, tailor resumes, apply where allowed, and report on Telegram
+  apply             open the other approved jobs and fill in their forms (you press Submit)
+  schedule on|off   run by itself three times a day on this Linux computer
+  learned           show what it has learned from your taps and results
+  list [status]     show jobs: matched, ready, sent, waiting, approved, applied, check,
+                    interview, declined, noreply, skipped, rejected
   demo              try it with a made-up person and sample jobs (offline)
 
 Options: --no-ai  --limit <n>  --private <folder>`;
@@ -34,11 +43,17 @@ const today = () => new Date().toLocaleDateString('en-CA');
 function intake(jobs: Job[], { profile, settings }: Config, store: Store): { fresh: number; good: number } {
   let fresh = 0;
   let good = 0;
+  const model = learn(store.examples());
   for (const job of jobs) {
     if (store.has(job)) continue;
     fresh++;
-    const verdict = checkJob(job, settings);
     const fit = scoreJob(job, profile, settings);
+    const verdict = checkJob(job, settings, new Date(), fitsStack(fit));
+    const { shift, why } = adjust({ job, fit }, model);
+    if (shift) {
+      fit.total = Math.max(0, Math.min(100, fit.total + shift));
+      if (why.length) verdict.flags.push(`Learned ${shift > 0 ? '+' : ''}${shift}: ${why.join(', ')}`);
+    }
     if (verdict.ok && fit.total < settings.minScore) {
       verdict.ok = false;
       verdict.reasons.push(`Score ${fit.total} is below ${settings.minScore}`);
@@ -60,13 +75,33 @@ function limited(ask: AskJson, store: Store, max: number): AskJson {
   };
 }
 
-async function makeResumes(cfg: Config, store: Store, outDir: string, limit: number, ask?: AskJson): Promise<void> {
+async function makeResumes(cfg: Config, store: Store, outDir: string, limit: number, ask?: AskJson, get?: GetJson): Promise<void> {
   const rows = store.list('matched', limit);
   if (!rows.length) return;
   const browser = await openBrowser();
   try {
     for (const row of rows) {
-      const { resume, reworded, rejected } = await tailorResume(row.job, cfg.profile, ask);
+      if (get && !isAutoSite(row.job.applyUrl)) {
+        const direct = await findDirect(row.job, store, get);
+        if (direct) {
+          row.job = direct;
+          store.save(row.key, { job: direct });
+        }
+      }
+      const { resume, reworded, rejected, fit } = await tailorResume(row.job, cfg.profile, ask);
+      if (fit) {
+        row.verdict.ai = fit;
+        if (fit.verdict === 'no') {
+          row.verdict.ok = false;
+          row.verdict.reasons.push(`AI check: ${fit.reason}`);
+        }
+        store.save(row.key, { verdict: row.verdict });
+        if (fit.verdict === 'no') {
+          store.update(row.key, 'rejected');
+          console.log(`  dropped  ${row.job.title} | ${row.job.company}: ${fit.reason}`);
+          continue;
+        }
+      }
       const file = [cfg.profile.name, row.job.company, row.job.title].map(safeFileName).join('_').slice(0, 120);
       const path = join(outDir, today(), `${file}_${row.key.slice(0, 4)}.pdf`);
       await writePdf(browser, resume, path, cfg.profile.neverClaim);
@@ -84,18 +119,21 @@ function telegram(): Telegram | undefined {
   return token && chat ? new Telegram(token, chat) : undefined;
 }
 
-async function readTaps(store: Store): Promise<Telegram | undefined> {
+async function readTaps(store: Store, dir: string): Promise<Telegram | undefined> {
   const bot = telegram();
-  const taps = bot ? await bot.readTaps(store) : 0;
+  const taps = bot ? await bot.readUpdates(store, new Memory(dir)) : 0;
   if (taps) console.log(`Saved ${taps} answers from Telegram.`);
   return bot;
 }
 
-async function run(cfg: Config, store: Store, limit: number, useAi: boolean): Promise<void> {
-  const bot = await readTaps(store);
+async function run(cfg: Config, dir: string, store: Store, limit: number, useAi: boolean): Promise<void> {
+  const bot = await readTaps(store, dir);
 
   console.log('Looking for jobs...');
-  const found = await fetchAll(cfg.settings);
+  const extra = learnedBoards(store);
+  const { boards } = cfg.settings;
+  const merge = (k: keyof typeof boards) => [...new Set([...boards[k], ...extra[k]])];
+  const found = await fetchAll({ ...cfg.settings, boards: { greenhouse: merge('greenhouse'), lever: merge('lever'), ashby: merge('ashby') } });
   for (const [name, n] of Object.entries(found.counts)) console.log(`  ${name}: ${n}`);
   for (const err of found.errors) console.warn(`  Problem with ${err}`);
   const { fresh, good } = intake(found.jobs, cfg, store);
@@ -105,21 +143,46 @@ async function run(cfg: Config, store: Store, limit: number, useAi: boolean): Pr
   const ask = useAi && key
     ? limited(geminiClient(key, process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'), store, cfg.settings.maxAiCallsPerDay)
     : undefined;
-  await makeResumes(cfg, store, join(ROOT, 'out'), limit, ask);
+  await makeResumes(cfg, store, join(ROOT, 'out'), limit, ask, getJson);
 
   const ready = store.list('ready');
   if (!bot) {
     console.log(`${ready.length} resumes are in the out folder. Set up Telegram to get them on your phone.`);
   } else {
-    for (const row of ready) {
-      await bot.sendJob(row, cfg.settings);
+    let result: AutoResult = { applied: 0, waiting: 0, shown: 0, manual: ready.map((row) => ({ row, why: '' })) };
+    if (cfg.settings.auto.mode !== 'off') {
+      const browser = await openBrowser();
+      try {
+        result = await autoApply(cfg, dir, store, bot, browser);
+      } finally {
+        await browser.close();
+      }
+    }
+    for (const { row, why } of result.manual) {
+      await bot.sendJob(row, cfg.settings, why);
       store.update(row.key, 'sent');
     }
+    await followUp(store, bot);
     const problems = found.errors.length ? ` ${found.errors.length} job sources failed.` : '';
-    console.log(`Sent ${ready.length} to Telegram. ${store.list('matched').length} more good matches are waiting for the next run.`);
-    await bot.send(`Checked ${found.jobs.length} jobs, ${fresh} new. Sent ${ready.length} matches.${problems}`);
+    const did = `Applied to ${result.applied}, ${result.shown} forms ready for your tap, ${result.waiting} waiting for your answers, ${result.manual.length} for you to apply to.`;
+    console.log(`${did} ${store.list('matched').length} more good matches are waiting for the next run.`);
+    await bot.send(`Checked ${found.jobs.length} jobs, ${fresh} new. ${did}${problems}`);
   }
   if (found.errors.length && !found.jobs.length) process.exitCode = 1;
+}
+
+/** Asks once about old applications, and once a week says what it has learned. */
+async function followUp(store: Store, bot: Telegram, now = Date.now()): Promise<void> {
+  const DAY = 86_400_000;
+  for (const row of store.list('applied')) {
+    if (now - Date.parse(row.changedAt ?? '') < 14 * DAY || store.get(`followup:${row.key}`)) continue;
+    await bot.followUp(row);
+    store.set(`followup:${row.key}`, '1');
+  }
+  if (now - Number(store.get('lesson_at') ?? 0) > 7 * DAY) {
+    await bot.send(summary(learn(store.examples())));
+    store.set('lesson_at', String(now));
+  }
 }
 
 async function demo(): Promise<void> {
@@ -148,7 +211,7 @@ async function doctor(dir: string): Promise<void> {
   await check('Private files', () => {
     const { profile, settings } = loadConfig(dir);
     const odd = unknownTags(profile);
-    return `${profile.name}, ${profile.projects.length} projects, minimum ₹${settings.minSalaryLpa} LPA${odd.length ? `. Unknown tags: ${odd.join(', ')}` : ''}`;
+    return `${profile.name}, ${profile.projects.length} projects, minimum ₹${settings.minSalaryLpa} LPA, automatic applying: ${settings.auto.mode}${odd.length ? `. Unknown tags: ${odd.join(', ')}` : ''}`;
   });
   await check('Form answers', () => {
     const gaps = Object.entries(loadAnswers(dir).skillYears).filter(([, y]) => y === null).map(([k]) => k);
@@ -198,16 +261,22 @@ async function main(): Promise<void> {
 
   if (command === 'demo') return demo();
   if (command === 'doctor') return doctor(dir);
-  if (command !== 'run' && command !== 'list' && command !== 'apply') return console.log(HELP);
+  if (command === 'schedule') {
+    if (arg !== 'on' && arg !== 'off') throw new Error('Use: schedule on, or schedule off');
+    if (arg === 'on') loadConfig(dir);
+    return console.log(schedule(ROOT, arg === 'on'));
+  }
+  if (!command || !['run', 'list', 'apply', 'learned'].includes(command)) return console.log(HELP);
 
   const cfg = loadConfig(dir);
   const limit = values.limit === undefined ? cfg.settings.dailyLimit : Number(values.limit);
   if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit must be a whole number above 0');
   const store = new Store(join(dir, 'scout.db'));
   try {
-    if (command === 'run') await run(cfg, store, limit, values.ai);
+    if (command === 'run') await run(cfg, dir, store, limit, values.ai);
+    else if (command === 'learned') console.log(summary(learn(store.examples())));
     else if (command === 'apply') {
-      await readTaps(store);
+      await readTaps(store, dir);
       await apply(cfg, dir, store);
     } else list(store, cfg, (arg as Status) ?? 'sent');
   } finally {

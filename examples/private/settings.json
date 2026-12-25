@@ -28,5 +28,6 @@
     "greenhouse": ["gitlab", "canonical"],
     "lever": ["smart-working-solutions"],
     "ashby": ["supabase", "zapier"]
-  }
+  },
+  "auto": { "mode": "ask", "minScore": 75, "dailyMax": 5, "companyGapDays": 60, "agreeToPrivacyNotice": false }
 }

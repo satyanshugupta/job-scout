@@ -3,7 +3,19 @@ import { DatabaseSync } from 'node:sqlite';
 import { companyKey } from './text.ts';
 import type { Job, Score, Verdict } from './types.ts';
 
-export type Status = 'rejected' | 'matched' | 'ready' | 'sent' | 'approved' | 'skipped' | 'applied';
+export type Status =
+  | 'rejected' | 'matched' | 'ready' | 'sent' | 'waiting' | 'approved' | 'skipped'
+  | 'applied' | 'check' | 'interview' | 'declined' | 'noreply';
+
+export interface Question {
+  id: number;
+  jobKey: string;
+  label: string;
+  options: string[] | null;
+  /** Safe to use again for other jobs. */
+  reusable: boolean;
+  answer: string | null;
+}
 
 export interface Row {
   key: string;
@@ -13,6 +25,9 @@ export interface Row {
   verdict: Verdict;
   fit: Score;
   resume: string | null;
+  /** 1 for ✅, -1 for ❌ */
+  vote: number | null;
+  changedAt: string | null;
 }
 
 /** The same role is often on two boards, so jobs are identified by company and title. */
@@ -32,7 +47,15 @@ export class Store {
         verdict TEXT NOT NULL, fit TEXT NOT NULL, resume TEXT, seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) STRICT;
       CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS questions (
+        id INTEGER PRIMARY KEY, job_key TEXT NOT NULL, label TEXT NOT NULL, options TEXT, reusable INTEGER NOT NULL,
+        answer TEXT, message INTEGER
+      ) STRICT;
     `);
+    // Databases made by version 0.1 lack these columns.
+    const have = new Set(this.#db.prepare('PRAGMA table_info(jobs)').all().map((c) => c.name));
+    if (!have.has('vote')) this.#db.exec('ALTER TABLE jobs ADD COLUMN vote INTEGER');
+    if (!have.has('changed_at')) this.#db.exec('ALTER TABLE jobs ADD COLUMN changed_at TEXT');
   }
 
   has(job: Job): boolean {
@@ -46,14 +69,37 @@ export class Store {
   }
 
   update(key: string, status: Status, resume?: string): boolean {
-    const r = this.#db.prepare('UPDATE jobs SET status = ?, resume = COALESCE(?, resume) WHERE key = ?').run(status, resume ?? null, key);
+    const r = this.#db.prepare('UPDATE jobs SET status = ?, resume = COALESCE(?, resume), changed_at = ? WHERE key = ?').run(status, resume ?? null, new Date().toISOString(), key);
     return Number(r.changes) > 0;
   }
 
+  vote(key: string, vote: 1 | -1): void {
+    this.#db.prepare('UPDATE jobs SET vote = ? WHERE key = ?').run(vote, key);
+  }
+
+  save(key: string, change: { job?: Job; verdict?: Verdict; score?: number }): void {
+    if (change.job) this.#db.prepare('UPDATE jobs SET job = ? WHERE key = ?').run(JSON.stringify(change.job), key);
+    if (change.verdict) this.#db.prepare('UPDATE jobs SET verdict = ? WHERE key = ?').run(JSON.stringify(change.verdict), key);
+    if (change.score !== undefined) this.#db.prepare('UPDATE jobs SET score = ? WHERE key = ?').run(change.score, key);
+  }
+
   list(status: Status, limit = 1000): Row[] {
-    const rows = this.#db.prepare('SELECT * FROM jobs WHERE status = ? ORDER BY score DESC, seen_at LIMIT ?').all(status, limit);
+    return this.#rows(this.#db.prepare('SELECT * FROM jobs WHERE status = ? ORDER BY score DESC, seen_at LIMIT ?').all(status, limit));
+  }
+
+  find(key: string): Row | undefined {
+    return this.#rows(this.#db.prepare('SELECT * FROM jobs WHERE key = ?').all(key))[0];
+  }
+
+  /** Every job you or an employer reacted to. */
+  examples(): Row[] {
+    return this.#rows(this.#db.prepare("SELECT * FROM jobs WHERE vote IS NOT NULL OR status IN ('interview', 'declined', 'noreply')").all());
+  }
+
+  #rows(rows: Record<string, unknown>[]): Row[] {
     return rows.map((r) => ({
       key: String(r.key), status: r.status as Status, score: Number(r.score), resume: r.resume as string | null,
+      vote: r.vote as number | null, changedAt: r.changed_at as string | null,
       job: JSON.parse(String(r.job)), verdict: JSON.parse(String(r.verdict)), fit: JSON.parse(String(r.fit)),
     }));
   }
@@ -64,6 +110,40 @@ export class Store {
 
   set(k: string, v: string): void {
     this.#db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v').run(k, v);
+  }
+
+  values(prefix: string): string[] {
+    return this.#db.prepare('SELECT v FROM kv WHERE substr(k, 1, ?) = ?').all(prefix.length, prefix).map((r) => String(r.v));
+  }
+
+  /** Returns the new question's ID, or undefined if the same question is already open. */
+  ask(jobKey: string, label: string, options: string[] | undefined, reusable: boolean): number | undefined {
+    const open = this.#db.prepare('SELECT 1 FROM questions WHERE answer IS NULL AND label = ? AND (job_key = ? OR reusable = 1)').get(label, jobKey);
+    if (open) return undefined;
+    return Number(this.#db.prepare('INSERT INTO questions (job_key, label, options, reusable) VALUES (?, ?, ?, ?)')
+      .run(jobKey, label, options ? JSON.stringify(options) : null, Number(reusable)).lastInsertRowid);
+  }
+
+  asked(id: number, message: number): void {
+    this.#db.prepare('UPDATE questions SET message = ? WHERE id = ?').run(message, id);
+  }
+
+  question(by: 'id' | 'message', value: number): Question | undefined {
+    const r = this.#db.prepare(`SELECT * FROM questions WHERE ${by} = ?`).get(value);
+    return r && {
+      id: Number(r.id), jobKey: String(r.job_key), label: String(r.label), reusable: r.reusable === 1,
+      options: r.options ? (JSON.parse(String(r.options)) as string[]) : null, answer: r.answer as string | null,
+    };
+  }
+
+  answer(id: number, answer: string): void {
+    this.#db.prepare('UPDATE questions SET answer = ? WHERE id = ?').run(answer, id);
+  }
+
+  /** Answers given for one job, by question. */
+  answersFor(jobKey: string): { label: string; answer: string }[] {
+    return this.#db.prepare('SELECT label, answer FROM questions WHERE job_key = ? AND answer IS NOT NULL').all(jobKey)
+      .map((r) => ({ label: String(r.label), answer: String(r.answer) }));
   }
 
   close(): void {

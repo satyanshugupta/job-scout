@@ -34,5 +34,10 @@ export function scoreJob(job: Job, profile: Profile, s: Settings): Score {
     (/full[\s-]?stack/i.test(job.title) ? 10 : 6) +
     (years === undefined ? 7 : years <= s.myYears ? 10 : 3) +
     (toLpa(job.salary, s.fxToInr) ? 5 : 0);
-  return { total: Math.round(total), matched, missing };
+  return { total: Math.round(total), matched, missing, coverage: all ? Math.round((have / all) * 100) / 100 : 0 };
+}
+
+/** Strong enough on technology alone to look past an unusual job title. */
+export function fitsStack(fit: Score): boolean {
+  return fit.coverage >= 0.75 && fit.matched.length >= 4 && fit.matched.filter((t) => CORE.includes(t)).length >= 2;
 }

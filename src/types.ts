@@ -70,7 +70,10 @@ export interface Settings {
   homeCountry: { name: string; code: string; cities: string[] };
   blockedCompanies: string[];
   titleInclude: string[];
+  /** Not the preferred role. Still allowed when the stack matches and the listed pay is high enough. */
   titleExclude: string[];
+  /** Never allowed, whatever the stack or pay. */
+  titleNever: string[];
   maxYearsRequired: number;
   myYears: number;
   maxAgeDays: number;
@@ -80,6 +83,24 @@ export interface Settings {
   searches: string[];
   searchPages: number;
   boards: { greenhouse: string[]; lever: string[]; ashby: string[] };
+  auto: AutoSettings;
+}
+
+export interface AutoSettings {
+  /** off: never touch forms. ask: fill in, show you, submit after your tap. on: submit by itself. */
+  mode: 'off' | 'ask' | 'on';
+  minScore: number;
+  dailyMax: number;
+  /** Days to wait before applying to the same company again. */
+  companyGapDays: number;
+  /** In "on" mode, may it tick a required privacy notice for you? */
+  agreeToPrivacyNotice: boolean;
+}
+
+/** The model's second opinion. It can only hold a job back, never push one through. */
+export interface Fit {
+  verdict: 'good' | 'weak' | 'no';
+  reason: string;
 }
 
 export interface Verdict {
@@ -88,12 +109,15 @@ export interface Verdict {
   reasons: string[];
   /** Things a person should check before applying. */
   flags: string[];
+  ai?: Fit;
 }
 
 export interface Score {
   total: number;
   matched: string[];
   missing: string[];
+  /** Share of the ad's technologies you know, 0 to 1. */
+  coverage: number;
 }
 
 export interface Resume {

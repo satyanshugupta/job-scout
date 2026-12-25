@@ -1,12 +1,14 @@
 # job-scout
 
-A job search assistant that runs on your own laptop. It finds remote jobs, drops the ones that do not fit, scores the rest, tailors a truthful resume for each and sends it to your phone on Telegram. For the jobs you approve, it fills in the application form and you press Submit.
+A job search assistant that runs on your own laptop. It finds remote jobs, drops the ones that do not fit, scores the rest, tailors a truthful resume for each and sends it to your phone on Telegram. It then applies on company forms, asks you on Telegram when it does not know an answer, and learns from your taps and interviews.
 
 It costs nothing to run. The only runtime dependency is Playwright, used to make PDFs and fill in forms.
 
 ```
-job boards ──> filter ──> score ──> tailor ──> guard ──> Telegram ──> form ──> you
- public APIs   hard rules  0-100   rules + AI  no lies    ✅ / ❌     filled   Submit
+job boards ──> filter ──> score ──> tailor ──> guard ──> form ──> your ✅ ──> submit
+ public APIs   hard rules  0-100   rules + AI  no lies   filled    Telegram      │
+                             ^                                                  v
+                             └────────── learns from taps and interviews ───────┘
 ```
 
 ## Why the guard matters
@@ -57,28 +59,48 @@ The demo is offline. It uses a made-up person and ten sample jobs, explains why 
    npm run scout -- list rejected
    ```
 
-6. Tap ✅ on the jobs you like in Telegram, then:
+6. Let it run by itself on Linux, three times a day whenever the computer is on:
 
    ```bash
-   npm run scout -- apply
+   npm run scout -- schedule on
    ```
-
-To run it at 9 every morning, add this with `crontab -e`, using your own path and the output of `which npm`:
-
-```
-0 9 * * * cd /home/you/job-scout && /path/to/npm run -s scout -- run >> out/run.log 2>&1
-```
 
 `private/`, `out/` and `.env` are ignored by Git, and CI fails if one of them is ever committed.
 
 ## Applying
 
-`apply` opens each approved job in a browser window. Go to the application form, press Enter in the terminal, and it fills in what it knows and attaches the resume made for that job.
+For each good match it looks for the company's own form on Greenhouse, Lever or Ashby, fills it in and attaches the resume made for that job. `auto.mode` in `settings.json` decides what happens next:
 
-- **It never guesses.** An unknown required question is asked in the terminal. Short answers are remembered for next time.
+| Mode | What it does |
+|---|---|
+| `ask` (default) | Sends you a picture of the filled form. Your ✅ lets the next run submit it |
+| `on` | Submits by itself when every guardrail passes |
+| `off` | Never touches forms |
+
+For every other job it sends you the link and the resume. `npm run scout -- apply` opens those in a browser window and helps you fill them in, and you press Submit.
+
+### Guardrails
+
+A job is handed to you instead of being submitted if any one of these is true:
+
+- the score is below `auto.minScore`, or the AI check is not "good"
+- the location, remote status or job type is unclear, or it asks for more years than you have
+- a required question has no known answer, or a notice needs your agreement
+- you applied to the same company within `auto.companyGapDays`, or reached `auto.dailyMax`
+- the site shows a CAPTCHA, which is never solved or worked around
+
+If it presses Submit and sees no confirmation, it tells you and never tries again.
+
+### Answers
+
+- **It never guesses.** An unknown required question is asked on Telegram. Short answers are remembered for next time.
 - **It never rounds up.** 1.9 years becomes "almost 2 years", or 1 when a form wants a whole number. If two choices could fit, it asks.
-- **It leaves some things to you:** passwords, ID numbers, personal questions such as gender or disability, legal consent, CAPTCHAs, and the Submit button.
+- **It leaves some things to you:** passwords, ID numbers, and personal questions such as gender or disability.
 - **It stays off job boards that restrict bots,** including LinkedIn, Naukri, Indeed and Himalayas. It works on the company's own form.
+
+## How it learns
+
+Every ✅, ❌, interview and rejection is an example. After ten, each trait of a job (a technology, a word in the title, the source) gets its average result, pulled towards zero until there is enough evidence. An interview counts four times as much as a tap. Learning can move a score by at most 15 points and can never switch off a hard rule. `npm run scout -- learned` shows what it knows.
 
 ## Where jobs come from
 
@@ -91,7 +113,7 @@ It does not log in to LinkedIn, Naukri or Indeed, because their terms do not all
 
 ## How a job is judged
 
-**Hard rules** drop a job if it is not remote, not open to your country, not full time, pays below your minimum, asks for too many years, is too old, or is from a blocked company. Anything unclear, such as unlisted pay, is kept and flagged for you.
+**Hard rules** drop a job if it is not remote, not open to your country, not full time, pays below your minimum, asks for too many years, is too old, or is from a blocked company. Anything unclear, such as unlisted pay, is kept and flagged for you. An unusual job title is allowed only if at least 75% of the technologies match and the listed pay reaches your minimum.
 
 **The score** gives 55 points for stack coverage, 20 for JavaScript focus, 10 for the title, 10 for experience and 5 for listed pay. Skills marked `learning` never count as a match.
 
@@ -104,7 +126,12 @@ It does not log in to LinkedIn, Naukri or Indeed, because their terms do not all
 | `src/tailor.ts` | Picks projects and sentences, then asks the model to reword |
 | `src/guard.ts` | Rejects invented claims |
 | `src/answers.ts` | Decides what goes in a form field, or that it must ask |
-| `src/form.ts`, `src/apply.ts` | Reads and fills forms, and runs the apply session |
+| `src/form.ts` | Reads and fills forms |
+| `src/auto.ts`, `src/submit.ts` | Guardrails, automatic applying and honest success checks |
+| `src/apply.ts` | The hands-on apply session |
+| `src/direct.ts` | Finds the company's own form for a job seen on a board |
+| `src/learn.ts` | Learns from taps and results |
+| `src/schedule.ts` | Background runs on Linux |
 | `src/render.ts` | Resume to PDF |
 | `src/store.ts` | SQLite history, so a job is never sent twice |
 | `src/telegram.ts` | Messages and buttons |
@@ -113,4 +140,6 @@ There is no build step: Node runs the TypeScript files directly. `npm test` runs
 
 ## Status
 
-Version 0.2 finds, scores, tailors, notifies and fills in forms. You always press Submit.
+Version 0.3 finds, scores, tailors, applies and learns.
+
+Please do not run the job search itself on GitHub's hosted Actions runners. GitHub's terms allow those only for building, testing and publishing a project. The workflow here only runs the tests.
