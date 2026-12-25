@@ -9,7 +9,7 @@ import { tailorResume, selectResume } from '../src/tailor.ts';
 import { jobCaption, Telegram } from '../src/telegram.ts';
 import type { Job } from '../src/types.ts';
 
-const { profile, settings } = loadConfig('examples/private');
+const { profile, settings } = loadConfig('examples/private', new Date('2026-12-25'));
 const job: Job = {
   id: 't', source: 'Test', company: 'A & <B>', title: 'Next.js Engineer', url: 'https://x', applyUrl: 'https://x',
   description: 'Next.js, AWS Lambda, OpenAI API, Docker and Python.', locations: [], workplace: 'remote',
@@ -56,7 +56,7 @@ test('bad model lines fall back to the original and contact details are never se
   });
   assert.equal(reworded, 1);
   assert.equal(rejected.length, 1);
-  assert.match(resume.summary, /5 years/);
+  assert.match(resume.summary, /5\+ years/);
   assert.equal(resume.projects[0]!.bullets[0], 'Developed a document upload flow in Next.js.');
   assert.ok(!prompt.includes(profile.contact.email) && !prompt.includes(profile.contact.phone) && !prompt.includes(profile.name));
 });

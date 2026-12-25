@@ -22,3 +22,19 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm test
       - run: npm run demo
+
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t job-scout .
+      - name: Fits a free server with 512 MB of memory
+        run: >
+          docker run --rm --memory=512m --memory-swap=512m --cpus=1
+          -v "$PWD/examples:/app/examples" -v "$PWD/test:/app/test"
+          job-scout node src/cli.ts demo
+      - name: Refuses to start where it would forget its history
+        run: |
+          if docker run --rm -e RAILWAY_ENVIRONMENT=production job-scout > log.txt 2>&1; then exit 1; fi
+          grep 'Add a volume' log.txt

@@ -8,7 +8,7 @@
     "links": ["https://www.linkedin.com/in/example/"]
   },
   "summary": {
-    "base": "Senior Software Engineer with 5 years of experience building web applications in JavaScript and TypeScript.",
+    "base": "Senior Software Engineer with {years}+ years of experience building web applications in JavaScript and TypeScript.",
     "focus": [
       { "text": "Works across React front ends and Node.js services.", "tags": ["React", "Node.js", "Next.js"] },
       { "text": "Builds event-driven features on AWS serverless services.", "tags": ["AWS", "AWS Lambda", "DynamoDB"] },

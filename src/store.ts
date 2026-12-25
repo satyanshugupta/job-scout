@@ -63,6 +63,8 @@ export class Store {
   }
 
   add(job: Job, verdict: Verdict, fit: Score, status: Status): void {
+    // The text of a dropped job is never needed again, and it is most of the size.
+    if (status === 'rejected') job = { ...job, description: '' };
     this.#db
       .prepare('INSERT OR IGNORE INTO jobs (key, status, score, job, verdict, fit) VALUES (?, ?, ?, ?, ?, ?)')
       .run(jobKey(job), status, fit.total, JSON.stringify(job), JSON.stringify(verdict), JSON.stringify(fit));
@@ -75,6 +77,10 @@ export class Store {
 
   vote(key: string, vote: 1 | -1): void {
     this.#db.prepare('UPDATE jobs SET vote = ? WHERE key = ?').run(vote, key);
+  }
+
+  voteFor(job: Job, vote: 1 | -1): void {
+    this.vote(jobKey(job), vote);
   }
 
   save(key: string, change: { job?: Job; verdict?: Verdict; score?: number }): void {
@@ -138,6 +144,10 @@ export class Store {
 
   answer(id: number, answer: string): void {
     this.#db.prepare('UPDATE questions SET answer = ? WHERE id = ?').run(answer, id);
+  }
+
+  hasOpenQuestion(jobKey: string): boolean {
+    return !!this.#db.prepare('SELECT 1 FROM questions WHERE job_key = ? AND answer IS NULL').get(jobKey);
   }
 
   /** Answers given for one job, by question. */

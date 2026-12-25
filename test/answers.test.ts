@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decide, isReusable, loadAnswers, yearsAsText, type Context, type Field } from '../src/answers.ts';
+import { decide, isReusable, loadAnswers, skillYears, yearsAsText, yearsBetween, type Context, type Field } from '../src/answers.ts';
 import { isHandsOff } from '../src/apply.ts';
 import { loadConfig } from '../src/config.ts';
 
 const dir = 'examples/private';
 const c: Context = {
-  profile: loadConfig(dir).profile, answers: loadAnswers(dir), learned: { 'what is your favourite editor': 'Vim' }, now: new Date('2026-12-25'),
+  profile: loadConfig(dir, new Date('2026-12-25')).profile, answers: loadAnswers(dir, new Date('2026-12-25')), learned: { 'what is your favourite editor': 'Vim' }, now: new Date('2026-12-25'),
   job: { id: 'j', source: 'Himalayas', company: 'C', title: 'T', url: 'u', applyUrl: 'u', description: '', locations: [], workplace: 'remote' },
 };
 const q = (label: string, more: Partial<Field> = {}) => {
@@ -34,6 +34,20 @@ test('years never round up', () => {
   assert.equal(q('Total years of experience', { kind: 'number' }), '5');
   assert.equal(q('Years of experience leading software teams'), 'ask');
   assert.equal(yearsAsText(1), '1 year');
+});
+
+test('experience grows by itself, but only for skills still in use', () => {
+  const skills = { React: { since: '2023-12' }, 'Vue.js': { months: 12 }, Angular: { since: '2022-01', until: '2022-07' }, NestJS: null };
+  const on = (d: string) => skillYears(skills, new Date(d));
+  assert.deepEqual([on('2026-12-26').React, on('2026-12-26')['Vue.js'], on('2026-12-26').Angular, on('2026-12-26').NestJS], [3, 1, 0.5, null]);
+  assert.equal(on('2027-12-26').React, 4);
+  assert.equal(on('2027-12-26')['Vue.js'], 1);
+  const total = (d: string) => Math.floor(yearsBetween('2022-03-03', new Date(d)));
+  assert.equal(total('2027-03-02T12:00:00'), 4, 'not a day early');
+  assert.equal(total('2027-03-03T12:00:00'), 5);
+  assert.match(loadConfig(dir, new Date('2026-12-25')).profile.summary.base, /with 5\+ years/);
+  assert.match(loadConfig(dir, new Date('2027-06-25')).profile.summary.base, /with 6\+ years/);
+  assert.equal(loadConfig(dir, new Date('2027-06-25')).settings.myYears, 6);
 });
 
 test('year ranges: one clear match, or ask', () => {

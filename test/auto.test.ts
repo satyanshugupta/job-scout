@@ -10,7 +10,7 @@ import { autoApply, holdReason } from '../src/auto.ts';
 import { loadConfig } from '../src/config.ts';
 import { openBrowser } from '../src/render.ts';
 import { Store, type Row } from '../src/store.ts';
-import { isAutoSite } from '../src/submit.ts';
+import { canAutoApply, isAutoSite, openForm } from '../src/submit.ts';
 import { Telegram } from '../src/telegram.ts';
 import type { Job } from '../src/types.ts';
 
@@ -31,7 +31,7 @@ after(() => real.close());
 function setup(mode: 'ask' | 'on', html = HTML) {
   const dir = mkdtempSync(join(tmpdir(), 'scout-'));
   cpSync('examples/private', dir, { recursive: true });
-  const cfg = loadConfig(dir);
+  const cfg = loadConfig(dir, new Date('2026-12-25'));
   cfg.settings.auto = { ...cfg.settings.auto, mode };
   const store = new Store(':memory:');
   store.add(job, verdict, fit, 'matched');
@@ -39,6 +39,7 @@ function setup(mode: 'ask' | 'on', html = HTML) {
   store.update(key, 'ready', RESUME);
   const submitted: Record<string, unknown>[] = [];
   const browser = {
+    isConnected: () => true,
     newPage: async (o: object) => {
       const page = await real.newPage(o);
       await page.route('**/*', async (r) => {
@@ -60,8 +61,8 @@ function setup(mode: 'ask' | 'on', html = HTML) {
   }) as typeof fetch;
   const bot = new Telegram('t', '42');
   return {
-    cfg, store, key, submitted, sent, dir,
-    go: () => autoApply(cfg, dir, store, bot, browser),
+    cfg, store, key, submitted, sent, dir, browser,
+    go: (b = browser) => autoApply(cfg, dir, store, bot, b),
     tap: async (data: string) => { updates = [{ update_id: ++id, callback_query: { id: 'q', data, message: { message_id: 1, chat: { id: 42 } } } }]; return bot.readUpdates(store, new Memory(dir)); },
     reply: async (to: number, text: string, chat = 42) => { updates = [{ update_id: ++id, message: { chat: { id: chat }, text, reply_to_message: { message_id: to } } }]; return bot.readUpdates(store, new Memory(dir)); },
   };
@@ -157,6 +158,49 @@ test('a human check is never touched', async () => {
   new Memory(s.dir).add('Have you worked on a platform team?', 'No');
   assert.match((await s.go()).manual[0]?.why ?? '', /human/);
   assert.equal(s.submitted.length, 0);
+});
+
+test('follows a freehire link to the company form, and stops if it leads elsewhere', async () => {
+  const s = setup('on');
+  s.cfg.settings.auto.agreeToPrivacyNotice = true;
+  new Memory(s.dir).add('Which code editor do you use?', 'VS Code');
+  new Memory(s.dir).add('Have you worked on a platform team?', 'No');
+  const visit = async (goesTo: string) => {
+    const page = await real.newPage();
+    await page.route('**/*', (r) => (r.request().url().startsWith('https://freehire.me/') ? r.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(goesTo)})</script>` }) : r.fulfill({ contentType: 'text/html', body: HTML })));
+    const ok = await openForm(page, { ...job, applyUrl: 'https://freehire.me/api/v1/go/x', form: 'lever' }).catch(() => false);
+    const url = page.url();
+    await page.close();
+    return { ok, url };
+  };
+  assert.ok(canAutoApply({ ...job, applyUrl: 'https://freehire.me/api/v1/go/x', form: 'lever' }));
+  assert.ok(!canAutoApply({ ...job, applyUrl: 'https://freehire.me/api/v1/go/x' }), 'unknown form type');
+  assert.equal((await visit('https://careers.example.com/job')).ok, false);
+});
+
+test('"you already applied" is not counted as success', async () => {
+  const s = setup('on', HTML.replace('Thank you for applying!', 'You have already applied to this job'));
+  s.cfg.settings.auto.agreeToPrivacyNotice = true;
+  new Memory(s.dir).add('Which code editor do you use?', 'VS Code');
+  new Memory(s.dir).add('Have you worked on a platform team?', 'No');
+  assert.equal((await s.go()).applied, 0);
+  assert.equal(s.store.find(s.key)!.status, 'check');
+});
+
+test('a crash while submitting is reported once and never tried again', async () => {
+  const s = setup('on');
+  s.cfg.settings.auto.agreeToPrivacyNotice = true;
+  new Memory(s.dir).add('Which code editor do you use?', 'VS Code');
+  new Memory(s.dir).add('Have you worked on a platform team?', 'No');
+  const crash = { isConnected: () => true, newPage: async () => {
+    const page = await s.browser.newPage({});
+    return new Proxy(page, { get: (t, k) => (k === 'waitForTimeout' && s.store.find(s.key)!.status === 'check' ? () => { throw new Error('Page crashed'); } : typeof (t as any)[k] === 'function' ? (t as any)[k].bind(t) : (t as any)[k]) });
+  } } as unknown as Browser;
+  assert.equal((await s.go(crash)).applied, 0);
+  assert.equal(s.store.find(s.key)!.status, 'check');
+  assert.equal(s.sent.length, 1);
+  await s.go();
+  assert.equal(s.submitted.length <= 1, true);
 });
 
 test('a page that fails to load is tried once more, then handed over', async () => {

@@ -1,6 +1,6 @@
 # job-scout
 
-A job search assistant that runs on your own laptop. It finds remote jobs, drops the ones that do not fit, scores the rest, tailors a truthful resume for each and sends it to your phone on Telegram. It then applies on company forms, asks you on Telegram when it does not know an answer, and learns from your taps and interviews.
+A job search assistant that runs on your laptop or a small free server. It finds remote jobs, drops the ones that do not fit, scores the rest, tailors a truthful resume for each and sends it to your phone on Telegram. It then applies on company forms, asks you on Telegram when it does not know an answer, and learns from your taps and interviews.
 
 It costs nothing to run. The only runtime dependency is Playwright, used to make PDFs and fill in forms.
 
@@ -46,7 +46,7 @@ The demo is offline. It uses a made-up person and ten sample jobs, explains why 
    ```
 
    - `private/profile.json`: your skills, projects and the sentences a resume may use
-   - `private/answers.json`: years per skill, notice period and pay, used only on application forms
+   - `private/answers.json`: when you started each skill, notice period and pay, used only on application forms
    - `private/settings.json`: minimum pay, blocked companies, job titles and company boards
 
 2. On Telegram, message **@BotFather**, send `/newbot`, and put the token in `.env`.
@@ -64,6 +64,34 @@ The demo is offline. It uses a made-up person and ten sample jobs, explains why 
    ```bash
    npm run scout -- schedule on
    ```
+
+### Experience that grows by itself
+
+`answers.json` holds dates, not years, so nothing goes out of date:
+
+| You write | Meaning |
+|---|---|
+| `{ "since": "2023-12" }` | Still using it, so it grows every month |
+| `{ "since": "2021-01", "until": "2022-01" }` | Used in the past |
+| `{ "months": 6 }` | A fixed amount |
+| `null` | Ask me |
+
+`experienceSince` works the same way for your total, and `{years}` in the profile summary is replaced with it. It always rounds down.
+
+## Run it without your laptop
+
+`npm run scout -- serve` stays on: it searches at the times in `settings.json` and reacts to your taps within a minute. The `Dockerfile` runs it on any small server. CI builds that image and runs the demo in it with 512 MB of memory.
+
+On [Railway](https://railway.com):
+
+1. On your laptop, run `npm run scout -- cloud`. It writes `private/railway-variables.txt`, with your keys, your three private files and the jobs you have already seen.
+2. In Railway, create a project from this GitHub repository.
+3. Paste the file into **Variables > Raw Editor**, then delete it from your laptop.
+4. Add a volume to the service with the mount path `/data`. The bot refuses to start without one, because it would forget where it has applied.
+5. Deploy. It says hello on Telegram.
+6. On your laptop, run `npm run scout -- schedule off`. Only one copy may read the Telegram bot.
+
+After you change a private file, repeat steps 1 and 3. What the server has learned is kept.
 
 `private/`, `out/` and `.env` are ignored by Git, and CI fails if one of them is ever committed.
 
@@ -106,6 +134,7 @@ Every ✅, ❌, interview and rejection is an example. After ten, each trait of 
 
 | Source | How |
 |---|---|
+| [freehire](https://freehire.me) | Free API over many company boards. Only jobs with a Greenhouse, Lever or Ashby form are read |
 | [Himalayas](https://himalayas.app) | Public remote jobs API, filtered to your country |
 | Greenhouse, Lever, Ashby | Each company's public job-board API. Add a company by putting its board name in `settings.json` |
 
@@ -132,14 +161,23 @@ It does not log in to LinkedIn, Naukri or Indeed, because their terms do not all
 | `src/direct.ts` | Finds the company's own form for a job seen on a board |
 | `src/learn.ts` | Learns from taps and results |
 | `src/schedule.ts` | Background runs on Linux |
+| `src/serve.ts`, `src/cloud.ts` | The always-on version, and moving your settings to a server |
 | `src/render.ts` | Resume to PDF |
 | `src/store.ts` | SQLite history, so a job is never sent twice |
 | `src/telegram.ts` | Messages and buttons |
 
 There is no build step: Node runs the TypeScript files directly. `npm test` runs the tests and `npm run typecheck` checks the types.
 
+## Credits
+
+These projects shaped parts of this one:
+
+- [freehire](https://github.com/strelov1/freehire) (MIT): the main job source, and flagging adverts that never close
+- [ats-job-boards-reference](https://github.com/gubidonius/ats-job-boards-reference) (MIT): how to read pay ranges on Greenhouse
+- [job-application-agent](https://github.com/vaibhavarora14/job-application-agent) (MIT): telling "you already applied" apart from success
+
 ## Status
 
-Version 0.3 finds, scores, tailors, applies and learns.
+Version 0.4 finds, scores, tailors, applies, learns and runs without a laptop.
 
 Please do not run the job search itself on GitHub's hosted Actions runners. GitHub's terms allow those only for building, testing and publishing a project. The workflow here only runs the tests.

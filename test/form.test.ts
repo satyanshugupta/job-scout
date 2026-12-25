@@ -18,7 +18,7 @@ before(async () => {
   page = await browser.newPage();
   await page.goto(new URL('fixtures/forms.html', import.meta.url).href);
   const c: Context = {
-    profile: loadConfig(dir).profile, answers: loadAnswers(dir), learned: {},
+    profile: loadConfig(dir, new Date('2026-12-25')).profile, answers: loadAnswers(dir, new Date('2026-12-25')), learned: {},
     job: { id: 'j', source: 'Test', company: 'C', title: 'T', url: 'u', applyUrl: 'u', description: '', locations: [], workplace: 'remote' },
   };
   report = await fillPage(page, c, fileURLToPath(new URL('fixtures/jobs.json', import.meta.url)), async (f) => {

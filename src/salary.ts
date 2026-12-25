@@ -21,7 +21,10 @@ export function toLpa(salary: Salary | undefined, fx: Record<string, number>): L
   if (!rate) return undefined;
   const convert = (n: number | undefined) =>
     n == null ? undefined : Math.round(((n * PER_YEAR[salary.period] * rate) / 100_000) * 10) / 10;
-  return { min: convert(salary.min), max: convert(salary.max) };
+  const lpa = { min: convert(salary.min), max: convert(salary.max) };
+  // Companies mislabel hourly, monthly and yearly pay. An impossible result means a wrong label.
+  const top = lpa.max ?? lpa.min!;
+  return top < 1 || top > 1000 ? undefined : lpa;
 }
 
 export function formatLpa(lpa: Lpa | undefined): string {

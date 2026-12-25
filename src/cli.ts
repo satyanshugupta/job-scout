@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { loadAnswers, Memory } from './answers.ts';
 import { apply } from './apply.ts';
 import { autoApply, type AutoResult } from './auto.ts';
+import { exportForCloud, importFiles, importSeen } from './cloud.ts';
 import { loadConfig, unknownTags, type Config } from './config.ts';
 import { findDirect, learnedBoards } from './direct.ts';
 import { checkJob } from './filter.ts';
@@ -13,9 +14,11 @@ import { adjust, learn, summary } from './learn.ts';
 import { openBrowser, writePdf } from './render.ts';
 import { formatLpa, toLpa } from './salary.ts';
 import { schedule } from './schedule.ts';
+import { removeOld, serve } from './serve.ts';
 import { fitsStack, scoreJob } from './score.ts';
-import { getJson, type GetJson } from './sources/http.ts';
-import { isAutoSite } from './submit.ts';
+import { getJson, pause, type GetJson } from './sources/http.ts';
+import { fullFreehire } from './sources/freehire.ts';
+import { canAutoApply } from './submit.ts';
 import { fetchAll } from './sources/index.ts';
 import { Store, type Status } from './store.ts';
 import { tailorResume } from './tailor.ts';
@@ -30,6 +33,8 @@ const HELP = `Usage: npm run scout -- <command>
   run               find jobs, tailor resumes, apply where allowed, and report on Telegram
   apply             open the other approved jobs and fill in their forms (you press Submit)
   schedule on|off   run by itself three times a day on this Linux computer
+  cloud             prepare your settings for an always-on server
+  serve             the always-on version (this is what the server runs)
   learned           show what it has learned from your taps and results
   list [status]     show jobs: matched, ready, sent, waiting, approved, applied, check,
                     interview, declined, noreply, skipped, rejected
@@ -37,18 +42,32 @@ const HELP = `Usage: npm run scout -- <command>
 
 Options: --no-ai  --limit <n>  --private <folder>`;
 
+/** Full ads read from freehire in one run, to be a light guest. */
+const MAX_FULL_READS = 150;
+
 const today = () => new Date().toLocaleDateString('en-CA');
 
 /** Save every new job with its verdict and score. Returns how many are worth a resume. */
-function intake(jobs: Job[], { profile, settings }: Config, store: Store): { fresh: number; good: number } {
+async function intake(jobs: Job[], { profile, settings }: Config, store: Store, get?: GetJson): Promise<{ fresh: number; good: number }> {
   let fresh = 0;
   let good = 0;
   const model = learn(store.examples());
-  for (const job of jobs) {
+  let looked = 0;
+  for (let job of jobs) {
     if (store.has(job)) continue;
     fresh++;
-    const fit = scoreJob(job, profile, settings);
-    const verdict = checkJob(job, settings, new Date(), fitsStack(fit));
+    let fit = scoreJob(job, profile, settings);
+    let verdict = checkJob(job, settings, new Date(), fitsStack(fit));
+    if (get && verdict.ok && job.source === 'freehire') {
+      if (++looked > MAX_FULL_READS) {
+        fresh--;
+        continue; // still new next time
+      }
+      job = await fullFreehire(job, settings.homeCountry.code, get).catch(() => job);
+      fit = scoreJob(job, profile, settings);
+      verdict = checkJob(job, settings, new Date(), fitsStack(fit));
+      await pause(300);
+    }
     const { shift, why } = adjust({ job, fit }, model);
     if (shift) {
       fit.total = Math.max(0, Math.min(100, fit.total + shift));
@@ -81,7 +100,7 @@ async function makeResumes(cfg: Config, store: Store, outDir: string, limit: num
   const browser = await openBrowser();
   try {
     for (const row of rows) {
-      if (get && !isAutoSite(row.job.applyUrl)) {
+      if (get && !canAutoApply(row.job)) {
         const direct = await findDirect(row.job, store, get);
         if (direct) {
           row.job = direct;
@@ -126,7 +145,26 @@ async function readTaps(store: Store, dir: string): Promise<Telegram | undefined
   return bot;
 }
 
-async function run(cfg: Config, dir: string, store: Store, limit: number, useAi: boolean): Promise<void> {
+/** Applies where allowed, and sends you the rest. `quick` leaves new matches for the next search. */
+async function applyAndReport(cfg: Config, dir: string, store: Store, bot: Telegram, quick = false): Promise<AutoResult> {
+  let result: AutoResult = { applied: 0, waiting: 0, shown: 0, manual: quick ? [] : store.list('ready').map((row) => ({ row, why: '' })) };
+  const idle = quick && !store.list('approved').some((r) => canAutoApply(r.job)) && !store.list('waiting').some((r) => !store.hasOpenQuestion(r.key));
+  if (cfg.settings.auto.mode !== 'off' && !idle) {
+    const browser = await openBrowser();
+    try {
+      result = await autoApply(cfg, dir, store, bot, browser, quick);
+    } finally {
+      await browser.close();
+    }
+  }
+  for (const { row, why } of result.manual) {
+    await bot.sendJob(row, cfg.settings, why);
+    store.update(row.key, 'sent');
+  }
+  return result;
+}
+
+async function run(cfg: Config, dir: string, store: Store, limit: number, useAi: boolean, outDir = join(ROOT, 'out')): Promise<void> {
   const bot = await readTaps(store, dir);
 
   console.log('Looking for jobs...');
@@ -136,32 +174,20 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
   const found = await fetchAll({ ...cfg.settings, boards: { greenhouse: merge('greenhouse'), lever: merge('lever'), ashby: merge('ashby') } });
   for (const [name, n] of Object.entries(found.counts)) console.log(`  ${name}: ${n}`);
   for (const err of found.errors) console.warn(`  Problem with ${err}`);
-  const { fresh, good } = intake(found.jobs, cfg, store);
+  const { fresh, good } = await intake(found.jobs, cfg, store, getJson);
   console.log(`${fresh} new jobs, ${good} worth a look.`);
 
   const key = process.env.GEMINI_API_KEY;
   const ask = useAi && key
     ? limited(geminiClient(key, process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'), store, cfg.settings.maxAiCallsPerDay)
     : undefined;
-  await makeResumes(cfg, store, join(ROOT, 'out'), limit, ask, getJson);
+  await makeResumes(cfg, store, outDir, limit, ask, getJson);
 
   const ready = store.list('ready');
   if (!bot) {
     console.log(`${ready.length} resumes are in the out folder. Set up Telegram to get them on your phone.`);
   } else {
-    let result: AutoResult = { applied: 0, waiting: 0, shown: 0, manual: ready.map((row) => ({ row, why: '' })) };
-    if (cfg.settings.auto.mode !== 'off') {
-      const browser = await openBrowser();
-      try {
-        result = await autoApply(cfg, dir, store, bot, browser);
-      } finally {
-        await browser.close();
-      }
-    }
-    for (const { row, why } of result.manual) {
-      await bot.sendJob(row, cfg.settings, why);
-      store.update(row.key, 'sent');
-    }
+    const result = await applyAndReport(cfg, dir, store, bot);
     await followUp(store, bot);
     const problems = found.errors.length ? ` ${found.errors.length} job sources failed.` : '';
     const did = `Applied to ${result.applied}, ${result.shown} forms ready for your tap, ${result.waiting} waiting for your answers, ${result.manual.length} for you to apply to.`;
@@ -185,11 +211,66 @@ async function followUp(store: Store, bot: Telegram, now = Date.now()): Promise<
   }
 }
 
+/** Runs until the server stops it. */
+async function serveForever(): Promise<void> {
+  const volume = process.env.RAILWAY_VOLUME_MOUNT_PATH;
+  if (process.env.RAILWAY_ENVIRONMENT && !volume) {
+    throw new Error('Add a volume to this service first (mount path /data). Without it, the bot would forget where it has applied.');
+  }
+  const dir = process.env.JOB_SCOUT_DIR || volume || join(ROOT, 'private');
+  const pack = process.env.JOB_SCOUT_FILES ? importFiles(dir, process.env.JOB_SCOUT_FILES) : undefined;
+  loadConfig(dir); // stop now if a file is wrong
+  const bot = telegram();
+  if (!bot) throw new Error('Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID');
+  const store = new Store(join(dir, 'scout.db'));
+  if (pack) importSeen(store, pack);
+  if (!store.get('hello')) {
+    await bot.send('👋 I am running on the server now. I look for jobs three times a day and react to your taps within a minute.');
+    store.set('hello', '1');
+  }
+  let stop = false;
+  let idle = false;
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(signal, () => {
+      stop = true;
+      if (idle) process.exit(0); // only waiting for a message, so there is nothing to finish
+    });
+  }
+  const { times, timeZone } = loadConfig(dir).settings.schedule;
+  console.log(`Running. Searches at ${times.join(', ')} (${timeZone}).`);
+  await serve({
+    store, times, timeZone,
+    // The configuration is read again each time, so experience keeps growing without a restart.
+    run: () => {
+      const cfg = loadConfig(dir);
+      const out = join(dir, 'out');
+      removeOld(out, 60); // the free volume is small
+      return run(cfg, dir, store, cfg.settings.dailyLimit, true, out);
+    },
+    act: async () => {
+      const r = await applyAndReport(loadConfig(dir), dir, store, bot, true);
+      console.log(`After your message: applied ${r.applied}, waiting ${r.waiting}, shown ${r.shown}, for you ${r.manual.length}`);
+    },
+    listen: async () => {
+      idle = true;
+      try {
+        return await bot.readUpdates(store, new Memory(dir), 50, () => (idle = false));
+      } finally {
+        idle = false;
+      }
+    },
+    report: (text) => bot.send(text),
+    sleep: pause,
+    stopped: () => stop,
+  });
+  store.close();
+}
+
 async function demo(): Promise<void> {
   const cfg = loadConfig(join(ROOT, 'examples/private'));
   const jobs = JSON.parse(readFileSync(join(ROOT, 'test/fixtures/jobs.json'), 'utf8')) as Job[];
   const store = new Store(':memory:');
-  const { fresh, good } = intake(jobs, cfg, store);
+  const { fresh, good } = await intake(jobs, cfg, store);
   console.log(`${fresh} sample jobs, ${good} worth a look.\n\nDropped:`);
   for (const r of store.list('rejected')) console.log(`  ${r.job.title} | ${r.job.company}: ${r.verdict.reasons.join('; ')}`);
   console.log('\nResumes written to out/demo:');
@@ -260,13 +341,14 @@ async function main(): Promise<void> {
   const dir = values.private ? resolve(values.private) : join(ROOT, 'private');
 
   if (command === 'demo') return demo();
+  if (command === 'serve') return serveForever();
   if (command === 'doctor') return doctor(dir);
   if (command === 'schedule') {
     if (arg !== 'on' && arg !== 'off') throw new Error('Use: schedule on, or schedule off');
     if (arg === 'on') loadConfig(dir);
     return console.log(schedule(ROOT, arg === 'on'));
   }
-  if (!command || !['run', 'list', 'apply', 'learned'].includes(command)) return console.log(HELP);
+  if (!command || !['run', 'list', 'apply', 'learned', 'cloud'].includes(command)) return console.log(HELP);
 
   const cfg = loadConfig(dir);
   const limit = values.limit === undefined ? cfg.settings.dailyLimit : Number(values.limit);
@@ -274,7 +356,9 @@ async function main(): Promise<void> {
   const store = new Store(join(dir, 'scout.db'));
   try {
     if (command === 'run') await run(cfg, dir, store, limit, values.ai);
-    else if (command === 'learned') console.log(summary(learn(store.examples())));
+    else if (command === 'cloud') {
+      console.log(`Saved to ${exportForCloud(dir, store, process.env)}\nIt holds your keys, salary and phone number. Paste it only into your server's variables, then delete it.`);
+    } else if (command === 'learned') console.log(summary(learn(store.examples())));
     else if (command === 'apply') {
       await readTaps(store, dir);
       await apply(cfg, dir, store);
@@ -286,5 +370,5 @@ async function main(): Promise<void> {
 
 main().catch((e: Error) => {
   console.error(e.message);
-  process.exitCode = 1;
+  process.exit(1);
 });

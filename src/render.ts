@@ -41,7 +41,11 @@ ${r.languages.length ? `<p><b>Spoken languages:</b> ${e(r.languages.join(', '))}
 }
 
 export async function openBrowser(): Promise<Browser> {
-  return chromium.launch({ executablePath: process.env.BROWSER_PATH || undefined });
+  return chromium.launch({
+    executablePath: process.env.BROWSER_PATH || undefined,
+    // Small servers have little shared memory. One page process is enough here.
+    args: ['--disable-dev-shm-usage', '--renderer-process-limit=1', '--disable-gpu', '--disable-extensions'],
+  });
 }
 
 export async function writePdf(browser: Browser, resume: Resume, path: string, neverClaim: string[]): Promise<void> {

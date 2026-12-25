@@ -1,5 +1,6 @@
 import type { Job, Settings } from '../types.ts';
 import { boardFetchers } from './boards.ts';
+import { fetchFreehire } from './freehire.ts';
 import { fetchHimalayas } from './himalayas.ts';
 import { getJson, pause, type GetJson } from './http.ts';
 
@@ -22,6 +23,7 @@ export async function fetchAll(s: Settings, get: GetJson = getJson): Promise<Fet
     }
   };
 
+  await collect('freehire', () => fetchFreehire(s, get));
   await collect('Himalayas', () => fetchHimalayas(s, get));
   for (const kind of ['greenhouse', 'lever', 'ashby'] as const) {
     for (const board of s.boards[kind]) {

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadConfig } from '../src/config.ts';
-import { parseAshby, parseGreenhouse, parseLever } from '../src/sources/boards.ts';
+import { checkJob } from '../src/filter.ts';
+import { toLpa } from '../src/salary.ts';
+import { greenhousePay, parseAshby, parseGreenhouse, parseLever } from '../src/sources/boards.ts';
+import { fetchFreehire, fullFreehire, parseFreehire } from '../src/sources/freehire.ts';
 import { fetchHimalayas, parseHimalayas } from '../src/sources/himalayas.ts';
 import { htmlToText } from '../src/text.ts';
 
@@ -18,7 +21,7 @@ test('Himalayas', () => {
 });
 
 test('Himalayas stops at an empty page and removes duplicates', async () => {
-  const { settings } = loadConfig('examples/private');
+  const { settings } = loadConfig('examples/private', new Date('2026-12-25'));
   const urls: string[] = [];
   const jobs = await fetchHimalayas({ ...settings, searches: ['react', 'node'], searchPages: 5 }, async (url) => {
     urls.push(url);
@@ -61,6 +64,51 @@ test('Ashby reads pay, skips unlisted jobs and falls back to isRemote', () => {
   assert.equal(jobs[0]!.workplace, 'remote');
   assert.deepEqual(jobs[0]!.locations, ['India', 'Remote, Global']);
   assert.equal(jobs[0]!.salary!.max, 80000);
+});
+
+// Shape taken from a live answer on 25 December 2026.
+const raw = {
+  public_slug: 'full-stack-engineer-good-1', source: 'lever', external_id: 'good:7ec3', url: '', apply_url: 'https://freehire.me/api/v1/go/full-stack-engineer-good-1?src=web',
+  title: 'Full Stack Engineer', company: 'Good', location: 'India', description: '<div>Work across React, Next.js and</div>', countries: ['in'], regions: ['apac'], work_mode: 'remote',
+  posted_at: '2026-12-24T10:35:44Z', created_at: '2026-12-16T12:05:25Z', employment_type: 'full_time',
+  enrichment: { experience_years_min: 6, requirements: [{ text: 'Python', priority: 'required' }] }, reality: { class: 'likely-evergreen', age_days: 8 },
+};
+
+test('freehire: real age, hidden requirements, and a flag for always-open ads', () => {
+  const [job] = parseFreehire({ data: [raw] }, 'IN');
+  assert.equal(job!.form, 'lever');
+  assert.equal(job!.postedAt, '2026-12-16T12:05:25Z', 'when it was first seen, not the refreshed date');
+  assert.match(job!.description, /React, Next\.js[\s\S]*Python[\s\S]*6\+ years/);
+  const { settings } = loadConfig('examples/private', new Date('2026-12-25'));
+  const v = checkJob({ ...job!, description: 'React' }, settings, new Date('2026-12-25'));
+  assert.ok(v.ok && v.flags.some((f) => f.includes('Always-open')));
+  assert.ok(!checkJob({ ...job!, locations: ['Worldwide', 'United States'], workplace: 'hybrid' }, settings, new Date('2026-12-25')).ok);
+});
+
+test('freehire: reads pages until the end, and drops a job that has closed', async () => {
+  const { settings } = loadConfig('examples/private', new Date('2026-12-25'));
+  const urls: string[] = [];
+  const jobs = await fetchFreehire(settings, async (u) => {
+    urls.push(u);
+    return { data: Array.from({ length: u.includes('offset=0') ? 100 : 3 }, (_, i) => ({ ...raw, public_slug: `${u.length}-${i}` })) };
+  }, 0);
+  assert.equal(jobs.length, 103);
+  assert.match(urls[0]!, /countries=in.*work_mode=remote.*source=greenhouse%2Clever%2Cashby/);
+  const [job] = parseFreehire({ data: [raw] }, 'IN');
+  const closed = await fullFreehire(job!, 'IN', async () => ({ data: { ...raw, closed_at: '2026-12-20T00:00:00Z' } }));
+  assert.match(checkJob(closed, settings, new Date('2026-12-25')).reasons.join(), /No longer open/);
+});
+
+test('Greenhouse pay: full base range, ignoring total earnings and empty bands', () => {
+  const band = (title: string, min: number, max: number) => ({ title, min_cents: min * 100, max_cents: max * 100, currency_type: 'USD' });
+  assert.deepEqual(greenhousePay([band('Texas Pay Range', 143850, 174000), band('Newark, NJ Pay Range', 164850, 199500)]), { min: 143850, max: 199500, currency: 'USD', period: 'annual' });
+  assert.equal(greenhousePay([band('Base pay range', 108120, 159000), band('Total on-target earnings', 180200, 265000)])!.max, 159000);
+  assert.equal(greenhousePay([band('Pay', 1, 1)]), undefined);
+});
+
+test('an impossible salary means a wrong label, so it counts as unknown', () => {
+  assert.equal(toLpa({ min: 200_000, max: 260_000, currency: 'USD', period: 'hourly' }, { USD: 92 }), undefined);
+  assert.equal(toLpa({ min: 35, max: 58, currency: 'USD', period: 'annual' }, { USD: 92 }), undefined);
 });
 
 test('scripts and tags never reach the text', () => {

@@ -8,7 +8,7 @@ import { scoreJob } from '../src/score.ts';
 import { findTech } from '../src/tech.ts';
 import type { Job } from '../src/types.ts';
 
-const { profile, settings } = loadConfig('examples/private');
+const { profile, settings } = loadConfig('examples/private', new Date('2026-12-25'));
 const base: Job = {
   id: 't', source: 'Test', company: 'Good Co', title: 'Full Stack Engineer', url: 'u', applyUrl: 'u',
   description: 'React, Node.js and TypeScript.', locations: ['India'], workplace: 'remote', employmentType: 'FullTime',

@@ -50,13 +50,13 @@ export class Telegram {
     this.#chat = chat;
   }
 
-  async #call<T>(method: string, body: object | FormData): Promise<T> {
+  async #call<T>(method: string, body: object | FormData, timeout = 60_000): Promise<T> {
     const form = body instanceof FormData;
     const res = await fetch(`${this.#base}/${method}`, {
       method: 'POST',
       headers: form ? undefined : { 'content-type': 'application/json' },
       body: form ? body : JSON.stringify(body),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(timeout),
     }).catch((err: Error) => {
       throw new Error(`Telegram ${method} failed: ${err.name}`); // never echo the URL, it holds the token
     });
@@ -138,9 +138,10 @@ export class Telegram {
   }
 
   /** Reads your taps and replies since the last run. Anything from another chat is ignored. */
-  async readUpdates(store: Store, memory: Memory): Promise<number> {
+  async readUpdates(store: Store, memory: Memory, wait = 0, received = () => {}): Promise<number> {
     const offset = Number(store.get('telegram_offset') ?? 0);
-    const updates = await this.#call<Update[]>('getUpdates', { offset, timeout: 0, allowed_updates: ['callback_query', 'message'] });
+    const updates = await this.#call<Update[]>('getUpdates', { offset, timeout: wait, allowed_updates: ['callback_query', 'message'] }, (wait + 20) * 1000);
+    received();
     let count = 0;
     const answer = (by: 'id' | 'message', value: number, reply: string): boolean => {
       const q = store.question(by, value);

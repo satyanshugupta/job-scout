@@ -89,6 +89,9 @@ export function checkJob(job: Job, s: Settings, now = new Date(), stackFits = fa
   if (years !== undefined && years > s.maxYearsRequired) reasons.push(`Asks for ${years}+ years`);
   else if (years !== undefined && years > s.myYears) flags.push(`Asks for ${years}+ years`);
 
+  if (job.closed) reasons.push('No longer open');
+  if (job.evergreen) flags.push('Always-open ad, may not be a real vacancy');
+
   if (job.postedAt) {
     const age = (now.getTime() - Date.parse(job.postedAt)) / 86_400_000;
     if (age > s.maxAgeDays) reasons.push(`Posted ${Math.round(age)} days ago`);

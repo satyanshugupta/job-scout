@@ -16,8 +16,33 @@ export interface Answers {
   authorisedInWorkCountry: boolean | null;
   openToRelocate: boolean | null;
   anyTimeZone: boolean | null;
-  /** Years per technology. 0.5 is six months, 2.9 is "almost 3". null means ask me. */
+  /** Years per technology today. 0.5 is six months, 2.9 is "almost 3". null means ask me. */
   skillYears: Record<string, number | null>;
+}
+
+/**
+ * How answers.json stores one skill:
+ *   { "since": "2023-12" }                      still using it, so it grows by itself
+ *   { "since": "2022-07", "until": "2023-07" }  used in the past
+ *   { "months": 6 }                             used in the past, exact dates not kept
+ *   null                                        ask me
+ */
+export type SkillTime = { since: string; until?: string } | { months: number } | null;
+
+/** Whole months between two dates, in years. Whole months, so it never runs ahead of the truth. */
+export function yearsBetween(since: string, until: Date): number {
+  const from = new Date(since);
+  if (Number.isNaN(from.getTime())) throw new Error(`"${since}" is not a date like 2023-12`);
+  const months = (until.getFullYear() - from.getUTCFullYear()) * 12 + until.getMonth() - from.getUTCMonth() - (until.getDate() < from.getUTCDate() ? 1 : 0);
+  return Math.max(0, months) / 12;
+}
+
+export function skillYears(skills: Record<string, SkillTime>, now = new Date()): Record<string, number | null> {
+  return Object.fromEntries(Object.entries(skills).map(([name, t]) => {
+    if (t === null) return [name, null];
+    if ('months' in t) return [name, t.months / 12];
+    return [name, yearsBetween(t.since, t.until ? new Date(t.until) : now)];
+  }));
 }
 
 export type Kind = 'text' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'checkboxes' | 'buttons' | 'combobox' | 'file';
@@ -181,8 +206,7 @@ export function decide(f: Field, c: Context): Decision {
       return years(f, Math.min(...tech.map((t) => a.skillYears[t]!)), tech.join(' and '));
     }
     if (/\b(total|overall|professional|software|full[\s-]?stack|web)\b/i.test(l) && !/lead|manag|mentor|mobile|data|devops|cloud|\bai\b/i.test(l)) {
-      const since = Date.parse(a.experienceSince);
-      return years(f, ((c.now ?? new Date()).getTime() - since) / (365.25 * 86_400_000), 'experience');
+      return years(f, yearsBetween(a.experienceSince, c.now ?? new Date()), 'experience');
     }
     return ask('Years for this area are not in answers.json');
   }
@@ -208,10 +232,11 @@ export function decide(f: Field, c: Context): Decision {
   return ask('New question');
 }
 
-export function loadAnswers(dir: string): Answers {
+export function loadAnswers(dir: string, now = new Date()): Answers {
   const path = join(dir, 'answers.json');
   if (!existsSync(path)) throw new Error(`Missing ${path}. Copy it from examples/private and fill it in.`);
-  const a = JSON.parse(readFileSync(path, 'utf8')) as Partial<Answers>;
+  const a = JSON.parse(readFileSync(path, 'utf8')) as Partial<Answers> & { skills?: Record<string, SkillTime> };
+  if (a.skills) a.skillYears = skillYears(a.skills, now);
   if (!a.skillYears || !a.noticeDays || !a.workCountry || Number.isNaN(Date.parse(a.experienceSince ?? ''))) {
     throw new Error(`${path} is an old version or incomplete. Compare it with examples/private/answers.json.`);
   }

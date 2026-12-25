@@ -8,6 +8,8 @@ export interface Salary {
   period: Period;
 }
 
+export type FormSite = 'greenhouse' | 'lever' | 'ashby';
+
 /** One job, in the same shape whichever board it came from. */
 export interface Job {
   id: string;
@@ -25,6 +27,11 @@ export interface Job {
   employmentType?: string;
   salary?: Salary;
   postedAt?: string;
+  /** The application form behind applyUrl, when the source says which system it is. */
+  form?: FormSite;
+  /** Always open, so often not a real vacancy. */
+  evergreen?: boolean;
+  closed?: boolean;
 }
 
 export type SkillLevel = 'professional' | 'exposure' | 'learning';
@@ -75,6 +82,7 @@ export interface Settings {
   /** Never allowed, whatever the stack or pay. */
   titleNever: string[];
   maxYearsRequired: number;
+  /** Worked out from answers.json when it is there. */
   myYears: number;
   maxAgeDays: number;
   minScore: number;
@@ -84,6 +92,8 @@ export interface Settings {
   searchPages: number;
   boards: { greenhouse: string[]; lever: string[]; ashby: string[] };
   auto: AutoSettings;
+  /** When the always-on version looks for jobs. */
+  schedule: { times: string[]; timeZone: string };
 }
 
 export interface AutoSettings {

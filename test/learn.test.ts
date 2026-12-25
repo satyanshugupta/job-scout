@@ -9,7 +9,7 @@ import { fitsStack, scoreJob } from '../src/score.ts';
 import { Store, type Row } from '../src/store.ts';
 import type { Job } from '../src/types.ts';
 
-const { profile, settings } = loadConfig('examples/private');
+const { profile, settings } = loadConfig('examples/private', new Date('2026-12-25'));
 const base: Job = { id: 't', source: 'Himalayas', company: 'Good Co', title: 'Full Stack Engineer', url: 'u', applyUrl: 'u', description: '', locations: ['India'], workplace: 'remote', employmentType: 'Full Time' };
 const row = (title: string, matched: string[], change: Partial<Row>): Row => ({
   key: title, status: 'sent', score: 80, resume: null, vote: null, changedAt: null, verdict: { ok: true, reasons: [], flags: [] },
