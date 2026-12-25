@@ -1,0 +1,32 @@
+{
+  "minSalaryLpa": 20,
+  "fxToInr": { "USD": 92, "EUR": 101, "GBP": 121, "CAD": 65, "AUD": 62, "SGD": 71 },
+  "homeCountry": {
+    "name": "India",
+    "code": "IN",
+    "cities": ["Bangalore", "Bengaluru", "Delhi", "New Delhi", "NCR", "Noida", "Gurgaon", "Gurugram", "Mumbai", "Pune", "Hyderabad", "Chennai", "Kolkata", "Ahmedabad"]
+  },
+  "blockedCompanies": ["Current Employer Pvt. Ltd."],
+  "titleInclude": [
+    "full[\\s-]?stack", "\\breact\\b", "\\bnode", "\\bnext\\.?js", "\\bnest\\.?js", "\\bvue", "javascript", "typescript",
+    "front[\\s-]?end", "\\bweb (?:developer|engineer)", "software (?:engineer|developer)", "product engineer"
+  ],
+  "titleExclude": [
+    "\\bintern", "trainee", "\\bjunior\\b", "\\bmanager\\b", "\\bdirector\\b", "\\bprincipal\\b", "\\bstaff\\b", "\\bhead\\b", "architect", "\\btrainer\\b",
+    "\\bjava\\b", "python", "django", "\\bphp\\b", "laravel", "\\.net\\b", "c#", "c\\+\\+", "\\bruby\\b", "\\brails\\b", "golang", "\\bgo\\b", "\\brust\\b",
+    "react native", "\\bios\\b", "android", "flutter", "angular", "salesforce", "wordpress", "\\bdata\\b", "machine learning", "devops", "\\bsre\\b", "embedded", "\\bqa\\b", "\\btest"
+  ],
+  "maxYearsRequired": 6,
+  "myYears": 4,
+  "maxAgeDays": 30,
+  "minScore": 60,
+  "dailyLimit": 10,
+  "maxAiCallsPerDay": 15,
+  "searches": ["full stack", "react", "node.js", "typescript", "next.js", "nestjs"],
+  "searchPages": 2,
+  "boards": {
+    "greenhouse": ["gitlab", "canonical"],
+    "lever": ["smart-working-solutions"],
+    "ashby": ["supabase", "zapier"]
+  }
+}

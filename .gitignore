@@ -1,0 +1,7 @@
+node_modules/
+out/
+# Personal data and secrets never leave your laptop.
+/private/
+.env
+*.db
+*.db-*

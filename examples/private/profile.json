@@ -1,0 +1,66 @@
+{
+  "name": "Asha Example",
+  "headline": "Senior Software Engineer",
+  "contact": {
+    "email": "asha@example.com",
+    "phone": "+91 00000 00000",
+    "location": "Pune, India",
+    "links": ["https://www.linkedin.com/in/example/"]
+  },
+  "summary": {
+    "base": "Senior Software Engineer with 5 years of experience building web applications in JavaScript and TypeScript.",
+    "focus": [
+      { "text": "Works across React front ends and Node.js services.", "tags": ["React", "Node.js", "Next.js"] },
+      { "text": "Builds event-driven features on AWS serverless services.", "tags": ["AWS", "AWS Lambda", "DynamoDB"] },
+      { "text": "Adds LLM features to business applications.", "tags": ["LLMs", "OpenAI API"] }
+    ]
+  },
+  "employment": {
+    "company": "Example Software",
+    "period": "June 2021 - Present",
+    "titles": ["Senior Software Engineer: 2025 - Present", "Software Engineer: 2021 - 2025"]
+  },
+  "skills": [
+    { "name": "JavaScript", "group": "Languages", "level": "professional" },
+    { "name": "TypeScript", "group": "Languages", "level": "professional" },
+    { "name": "React", "group": "Front end", "level": "professional" },
+    { "name": "Next.js", "group": "Front end", "level": "professional" },
+    { "name": "Node.js", "group": "Back end", "level": "professional" },
+    { "name": "NestJS", "group": "Back end", "level": "professional" },
+    { "name": "REST APIs", "group": "Back end", "level": "professional" },
+    { "name": "PostgreSQL", "group": "Data", "level": "professional" },
+    { "name": "Redis", "group": "Data", "level": "exposure" },
+    { "name": "AWS Lambda", "group": "Cloud", "level": "professional" },
+    { "name": "Docker", "group": "Cloud", "level": "exposure" },
+    { "name": "Python", "group": "Languages", "level": "learning" }
+  ],
+  "projects": [
+    {
+      "id": "booking",
+      "name": "Clinic Booking",
+      "domain": "Healthcare scheduling",
+      "stack": ["React", "TypeScript", "NestJS", "PostgreSQL"],
+      "priority": 1,
+      "bullets": [
+        { "text": "Built the appointment calendar in React and TypeScript.", "tags": ["React", "TypeScript"] },
+        { "text": "Wrote NestJS endpoints for rescheduling and cancellations, with database transactions in PostgreSQL.", "tags": ["NestJS", "Node.js", "PostgreSQL", "REST APIs"] },
+        { "text": "Reviewed pull requests for the front-end team.", "tags": ["Git"] }
+      ]
+    },
+    {
+      "id": "invoices",
+      "name": "Invoice Reader",
+      "domain": "Finance operations",
+      "stack": ["Next.js", "AWS Lambda", "OpenAI API"],
+      "priority": 0,
+      "bullets": [
+        { "text": "Built a document upload flow in Next.js.", "tags": ["Next.js", "React"] },
+        { "text": "Processed uploads with AWS Lambda functions.", "tags": ["AWS", "AWS Lambda"] },
+        { "text": "Used the OpenAI API to extract invoice fields for a person to confirm.", "tags": ["OpenAI API", "LLMs"] }
+      ]
+    }
+  ],
+  "education": ["B.Tech, Computer Science, Example Institute, 2017 - 2021"],
+  "languages": ["English", "Hindi"],
+  "neverClaim": ["mentored", "HIPAA", "Kubernetes"]
+}

@@ -1,0 +1,159 @@
+[
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s1",
+    "applyUrl": "https://example.com/jobs/s1/apply",
+    "workplace": "remote",
+    "locations": [
+      "India"
+    ],
+    "employmentType": "Full Time",
+    "id": "s1",
+    "company": "Northwind Health",
+    "title": "Full Stack Engineer (React / Node.js)",
+    "description": "You will build product features with a small team. Healthcare scheduling product. 4+ years of experience with TypeScript, React, Node.js, NestJS and PostgreSQL. Docker is a plus.",
+    "salary": {
+      "min": 2400000,
+      "max": 3200000,
+      "currency": "INR",
+      "period": "annual"
+    }
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s2",
+    "applyUrl": "https://example.com/jobs/s2/apply",
+    "workplace": "remote",
+    "locations": [],
+    "employmentType": "Full Time",
+    "id": "s2",
+    "company": "Paperplane",
+    "title": "Senior Software Engineer",
+    "emptyMeansWorldwide": true,
+    "description": "You will build product features with a small team. We use Next.js, TypeScript, Node.js, AWS Lambda and the OpenAI API to add LLM features. 5+ years of experience building web apps.",
+    "salary": {
+      "min": 45000,
+      "max": 70000,
+      "currency": "USD",
+      "period": "annual"
+    }
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s3",
+    "applyUrl": "https://example.com/jobs/s3/apply",
+    "workplace": "remote",
+    "locations": [
+      "India"
+    ],
+    "employmentType": "Full Time",
+    "id": "s3",
+    "company": "Bluebird Retail",
+    "title": "React Developer",
+    "description": "You will build product features with a small team. React, Redux, JavaScript, REST APIs, HTML and CSS. 3+ years of experience."
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s4",
+    "applyUrl": "https://example.com/jobs/s4/apply",
+    "workplace": "remote",
+    "locations": [
+      "United States"
+    ],
+    "employmentType": "Full Time",
+    "id": "s4",
+    "company": "Acme US",
+    "title": "Full Stack Engineer",
+    "description": "React and Node.js. Must be authorized to work in the United States."
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s5",
+    "applyUrl": "https://example.com/jobs/s5/apply",
+    "workplace": "hybrid",
+    "locations": [
+      "Pune"
+    ],
+    "employmentType": "Full Time",
+    "id": "s5",
+    "company": "City Offices",
+    "title": "Full Stack Developer",
+    "description": "React and Node.js, three days in office."
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s6",
+    "applyUrl": "https://example.com/jobs/s6/apply",
+    "workplace": "remote",
+    "locations": [
+      "India"
+    ],
+    "employmentType": "Full Time",
+    "id": "s6",
+    "company": "Small Pay Co",
+    "title": "MERN Full Stack Developer",
+    "description": "React, Node.js, MongoDB. 3+ years of experience.",
+    "salary": {
+      "min": 800000,
+      "max": 1000000,
+      "currency": "INR",
+      "period": "annual"
+    }
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s7",
+    "applyUrl": "https://example.com/jobs/s7/apply",
+    "workplace": "remote",
+    "locations": [
+      "India"
+    ],
+    "employmentType": "Full Time",
+    "id": "s7",
+    "company": "Current Employer Private Limited",
+    "title": "React Developer",
+    "description": "React and TypeScript."
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s8",
+    "applyUrl": "https://example.com/jobs/s8/apply",
+    "workplace": "remote",
+    "locations": [
+      "India"
+    ],
+    "employmentType": "Full Time",
+    "id": "s8",
+    "company": "Snakeworks",
+    "title": "Python Developer",
+    "description": "Python and Django."
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s9",
+    "applyUrl": "https://example.com/jobs/s9/apply",
+    "workplace": "remote",
+    "locations": [
+      "India"
+    ],
+    "employmentType": "Contractor",
+    "id": "s9",
+    "company": "Gigs Ltd",
+    "title": "Node.js Developer",
+    "description": "Node.js and TypeScript."
+  },
+  {
+    "source": "Sample",
+    "url": "https://example.com/jobs/s10",
+    "applyUrl": "https://example.com/jobs/s10/apply",
+    "workplace": "remote",
+    "locations": [
+      "India"
+    ],
+    "employmentType": "Full Time",
+    "id": "s10",
+    "company": "Big Bank",
+    "title": "Software Engineer",
+    "description": "10+ years of experience with TypeScript, React and Node.js."
+  }
+]
