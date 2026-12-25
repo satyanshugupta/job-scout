@@ -1,0 +1,22 @@
+{
+  "experienceSince": "2021-06-01",
+  "noticeDays": 30,
+  "currentCtcLpa": 15,
+  "expectedCtcLpa": 22,
+  "workCountry": "India",
+  "authorisedInWorkCountry": true,
+  "openToRelocate": null,
+  "anyTimeZone": true,
+  "skillYears": {
+    "JavaScript": 5,
+    "TypeScript": 4,
+    "React": 4,
+    "Next.js": 2,
+    "Node.js": 3,
+    "NestJS": null,
+    "PostgreSQL": 3,
+    "Docker": 1.9,
+    "AWS Lambda": 0.5,
+    "Python": 0
+  }
+}

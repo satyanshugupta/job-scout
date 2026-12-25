@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { companyKey } from './text.ts';
 import type { Job, Score, Verdict } from './types.ts';
 
-export type Status = 'rejected' | 'matched' | 'ready' | 'sent' | 'approved' | 'skipped';
+export type Status = 'rejected' | 'matched' | 'ready' | 'sent' | 'approved' | 'skipped' | 'applied';
 
 export interface Row {
   key: string;

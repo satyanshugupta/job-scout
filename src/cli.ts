@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { loadAnswers } from './answers.ts';
+import { apply } from './apply.ts';
 import { loadConfig, unknownTags, type Config } from './config.ts';
 import { checkJob } from './filter.ts';
 import { geminiClient, type AskJson } from './gemini.ts';
@@ -20,7 +22,8 @@ const HELP = `Usage: npm run scout -- <command>
 
   doctor            check your setup
   run               find jobs, tailor resumes and send them to Telegram
-  list [status]     show jobs: matched, ready, sent, approved, skipped, rejected
+  apply             open approved jobs and fill in their forms (you press Submit)
+  list [status]     show jobs: matched, ready, sent, approved, applied, skipped, rejected
   demo              try it with a made-up person and sample jobs (offline)
 
 Options: --no-ai  --limit <n>  --private <folder>`;
@@ -81,12 +84,15 @@ function telegram(): Telegram | undefined {
   return token && chat ? new Telegram(token, chat) : undefined;
 }
 
-async function run(cfg: Config, store: Store, limit: number, useAi: boolean): Promise<void> {
+async function readTaps(store: Store): Promise<Telegram | undefined> {
   const bot = telegram();
-  if (bot) {
-    const taps = await bot.readTaps(store);
-    if (taps) console.log(`Saved ${taps} answers from Telegram.`);
-  }
+  const taps = bot ? await bot.readTaps(store) : 0;
+  if (taps) console.log(`Saved ${taps} answers from Telegram.`);
+  return bot;
+}
+
+async function run(cfg: Config, store: Store, limit: number, useAi: boolean): Promise<void> {
+  const bot = await readTaps(store);
 
   console.log('Looking for jobs...');
   const found = await fetchAll(cfg.settings);
@@ -110,6 +116,7 @@ async function run(cfg: Config, store: Store, limit: number, useAi: boolean): Pr
       store.update(row.key, 'sent');
     }
     const problems = found.errors.length ? ` ${found.errors.length} job sources failed.` : '';
+    console.log(`Sent ${ready.length} to Telegram. ${store.list('matched').length} more good matches are waiting for the next run.`);
     await bot.send(`Checked ${found.jobs.length} jobs, ${fresh} new. Sent ${ready.length} matches.${problems}`);
   }
   if (found.errors.length && !found.jobs.length) process.exitCode = 1;
@@ -142,6 +149,10 @@ async function doctor(dir: string): Promise<void> {
     const { profile, settings } = loadConfig(dir);
     const odd = unknownTags(profile);
     return `${profile.name}, ${profile.projects.length} projects, minimum ₹${settings.minSalaryLpa} LPA${odd.length ? `. Unknown tags: ${odd.join(', ')}` : ''}`;
+  });
+  await check('Form answers', () => {
+    const gaps = Object.entries(loadAnswers(dir).skillYears).filter(([, y]) => y === null).map(([k]) => k);
+    return gaps.length ? `it will ask you about ${gaps.join(', ')}` : 'complete';
   });
   await check('Browser for PDFs', async () => (await openBrowser()).close());
   await check('Telegram', async () => {
@@ -187,7 +198,7 @@ async function main(): Promise<void> {
 
   if (command === 'demo') return demo();
   if (command === 'doctor') return doctor(dir);
-  if (command !== 'run' && command !== 'list') return console.log(HELP);
+  if (command !== 'run' && command !== 'list' && command !== 'apply') return console.log(HELP);
 
   const cfg = loadConfig(dir);
   const limit = values.limit === undefined ? cfg.settings.dailyLimit : Number(values.limit);
@@ -195,7 +206,10 @@ async function main(): Promise<void> {
   const store = new Store(join(dir, 'scout.db'));
   try {
     if (command === 'run') await run(cfg, store, limit, values.ai);
-    else list(store, cfg, (arg as Status) ?? 'sent');
+    else if (command === 'apply') {
+      await readTaps(store);
+      await apply(cfg, dir, store);
+    } else list(store, cfg, (arg as Status) ?? 'sent');
   } finally {
     store.close();
   }

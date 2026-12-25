@@ -1,0 +1,46 @@
+<!doctype html><meta charset="utf-8"><title>Sample application forms</title>
+<style>label.pretty input{opacity:0;width:0;height:0}</style>
+
+<!-- Greenhouse style: label for=, custom dropdown -->
+<form id="greenhouse">
+  <div><label for="first_name">First Name<span>*</span></label><input id="first_name" aria-required="true"></div>
+  <div><label for="last_name">Last Name<span>*</span></label><input id="last_name" aria-required="true"></div>
+  <div><label for="email">Email<span>*</span></label><input id="email" aria-required="true"></div>
+  <div><label for="cv">Resume/CV<span>*</span></label><input id="cv" type="file" style="display:none"></div>
+  <div><label for="cl">Cover Letter</label><input id="cl" type="file" style="display:none"></div>
+  <div class="select"><label id="auth-l">Are you legally authorized to work in India?*</label>
+    <div class="control"><input id="auth" role="combobox" aria-labelledby="auth-l" aria-required="true" onclick="document.getElementById('auth-list').hidden=false">
+    <span class="single-value" id="auth-value"></span></div>
+    <div role="listbox" id="auth-list" hidden>
+      <div role="option" onclick="pick('Yes')">Yes</div><div role="option" onclick="pick('No')">No</div></div></div>
+  <div><label for="gender">Gender</label><select id="gender"><option value="">Select</option><option value="m">Male</option><option value="f">Female</option></select></div>
+  <div style="position:absolute;left:-9999px"><label for="trap">Website</label><input id="trap" name="website"></div>
+  <textarea name="g-recaptcha-response"></textarea>
+  <button type="submit" onclick="window.submitted=true;return false">Submit</button>
+</form>
+<script>function pick(v){document.getElementById('auth-value').textContent=v;document.getElementById('auth-list').hidden=true}</script>
+
+<!-- Lever style: wrapping labels, radio cards -->
+<form id="lever">
+  <ul>
+    <li><label><div class="application-label">Full name<span>✱</span></div><div><input name="name" required></div></label></li>
+    <li><label><div class="application-label">LinkedIn URL</div><div><input name="urls[LinkedIn]"></div></label></li>
+    <li><div class="application-label"><div>How many years of professional experience do you have using Next.js or React?<span>✱</span></div></div>
+      <ul><li><label class="pretty"><input type="radio" name="q1" value="a" required><span>Less than 1 year</span></label></li>
+          <li><label class="pretty"><input type="radio" name="q1" value="b"><span>1–2 years</span></label></li>
+          <li><label class="pretty"><input type="radio" name="q1" value="c"><span>More than 2 years</span></label></li></ul></li>
+    <li><label><div class="application-label">What is your current salary in LPA?<span>✱</span></div>
+      <select name="q2" required><option value="">Select...</option><option>14</option><option>15</option><option>16</option></select></label></li>
+    <li><label><div class="application-label">What is your expected salary (INR)?<span>✱</span></div><input type="number" name="q3" required></label></li>
+    <li><label><input type="checkbox" name="ok"> I agree to the Privacy Policy</label></li>
+  </ul>
+</form>
+
+<!-- Ashby style: field entry with a fieldset -->
+<form id="ashby">
+  <div><label for="a1">What is your notice period?</label><input id="a1" required></div>
+  <fieldset><legend>Will you now or in the future require sponsorship?</legend>
+    <label><input type="radio" name="s" value="y" required>Yes</label><label><input type="radio" name="s" value="n">No</label></fieldset>
+  <div><label for="a2">Why do you want to work here?</label><textarea id="a2" required></textarea></div>
+  <div><label for="a3">Phone</label><input id="a3" type="tel" value="+91 11111 11111"></div>
+</form>

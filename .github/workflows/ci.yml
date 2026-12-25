@@ -19,6 +19,6 @@ jobs:
         run: "! git ls-files | grep -E '^(private/|out/)|(^|/)\\.env$|\\.db'"
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
       - run: npx playwright install --with-deps chromium
+      - run: npm test
       - run: npm run demo
