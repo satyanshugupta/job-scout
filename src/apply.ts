@@ -29,7 +29,7 @@ async function currentPage(context: BrowserContext): Promise<Page | undefined> {
 }
 
 export async function apply(cfg: Config, dir: string, store: Store): Promise<void> {
-  const rows = store.list('approved').filter((r) => r.resume && existsSync(r.resume));
+  const rows = [...store.list('approved'), ...store.list('wanted')].filter((r) => r.resume && existsSync(r.resume));
   if (!rows.length) {
     console.log('No approved jobs yet. Tap "✅ Good match" on a job in Telegram, then run this again.');
     return;

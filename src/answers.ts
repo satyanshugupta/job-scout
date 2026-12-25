@@ -4,6 +4,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Skills } from './skills.ts';
 import { findTech } from './tech.ts';
 import type { Job, Profile } from './types.ts';
 
@@ -236,7 +237,8 @@ export function loadAnswers(dir: string, now = new Date()): Answers {
   const path = join(dir, 'answers.json');
   if (!existsSync(path)) throw new Error(`Missing ${path}. Copy it from examples/private and fill it in.`);
   const a = JSON.parse(readFileSync(path, 'utf8')) as Partial<Answers> & { skills?: Record<string, SkillTime> };
-  if (a.skills) a.skillYears = skillYears(a.skills, now);
+  const told = Object.fromEntries(Object.entries(new Skills(dir).told).map(([name, t]) => [name, t.time]));
+  if (a.skills) a.skillYears = skillYears({ ...a.skills, ...told }, now);
   if (!a.skillYears || !a.noticeDays || !a.workCountry || Number.isNaN(Date.parse(a.experienceSince ?? ''))) {
     throw new Error(`${path} is an old version or incomplete. Compare it with examples/private/answers.json.`);
   }

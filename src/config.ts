@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadAnswers, yearsBetween } from './answers.ts';
+import { Skills, withSkills } from './skills.ts';
 import { TECH_NAMES } from './tech.ts';
 import type { AutoSettings, Profile, Settings } from './types.ts';
 
@@ -23,7 +24,7 @@ export interface Config { profile: Profile; settings: Settings }
 /** Total years are worked out on the day, so the resume and the filters never go out of date. */
 export function loadConfig(dir: string, now = new Date()): Config {
   const years = existsSync(join(dir, 'answers.json')) ? Math.floor(yearsBetween(loadAnswers(dir, now).experienceSince, now)) : undefined;
-  const profile = read<Profile>(dir, 'profile.json');
+  const profile = withSkills(read<Profile>(dir, 'profile.json'), new Skills(dir).told);
   if (profile.summary.base.includes('{years}')) {
     if (years === undefined) throw new Error('profile.json uses {years}, so answers.json is needed too');
     profile.summary.base = profile.summary.base.replaceAll('{years}', String(years));

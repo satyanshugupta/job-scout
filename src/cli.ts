@@ -7,6 +7,7 @@ import { apply } from './apply.ts';
 import { autoApply, type AutoResult } from './auto.ts';
 import { exportForCloud, importFiles, importSeen } from './cloud.ts';
 import { loadConfig, unknownTags, type Config } from './config.ts';
+import { askable, gaps, onlyScore, Skills } from './skills.ts';
 import { findDirect, learnedBoards } from './direct.ts';
 import { checkJob } from './filter.ts';
 import { geminiClient, type AskJson } from './gemini.ts';
@@ -20,7 +21,7 @@ import { getJson, pause, type GetJson } from './sources/http.ts';
 import { fullFreehire } from './sources/freehire.ts';
 import { canAutoApply } from './submit.ts';
 import { fetchAll } from './sources/index.ts';
-import { Store, type Status } from './store.ts';
+import { Store, type Row, type Status } from './store.ts';
 import { tailorResume } from './tailor.ts';
 import { Telegram } from './telegram.ts';
 import { safeFileName } from './text.ts';
@@ -36,7 +37,7 @@ const HELP = `Usage: npm run scout -- <command>
   cloud             prepare your settings for an always-on server
   serve             the always-on version (this is what the server runs)
   learned           show what it has learned from your taps and results
-  list [status]     show jobs: matched, ready, sent, waiting, approved, applied, check,
+  list [status]     show jobs: matched, ready, sent, waiting, wanted, approved, applied, check,
                     interview, declined, noreply, skipped, rejected
   demo              try it with a made-up person and sample jobs (offline)
 
@@ -84,9 +85,9 @@ async function intake(jobs: Job[], { profile, settings }: Config, store: Store, 
 }
 
 /** Counts calls per day so a run can never burn through the free quota. */
-function limited(ask: AskJson, store: Store, max: number): AskJson {
+function limited(ask: AskJson, store: Store, max: number, name = 'ai_calls'): AskJson {
   return async (prompt, schema) => {
-    const key = `ai_calls:${today()}`;
+    const key = `${name}:${today()}`;
     const used = Number(store.get(key) ?? 0);
     if (used >= max) throw new Error('daily AI limit reached');
     store.set(key, String(used + 1));
@@ -94,8 +95,8 @@ function limited(ask: AskJson, store: Store, max: number): AskJson {
   };
 }
 
-async function makeResumes(cfg: Config, store: Store, outDir: string, limit: number, ask?: AskJson, get?: GetJson): Promise<void> {
-  const rows = store.list('matched', limit);
+async function makeResumes(cfg: Config, store: Store, outDir: string, limit: number, ask?: AskJson, get?: GetJson, only?: Row): Promise<void> {
+  const rows = only ? [only] : store.list('matched', limit);
   if (!rows.length) return;
   const browser = await openBrowser();
   try {
@@ -138,9 +139,68 @@ function telegram(): Telegram | undefined {
   return token && chat ? new Telegram(token, chat) : undefined;
 }
 
+/** Skills you have already answered about, in Telegram or as 0 in answers.json. */
+const answered = (dir: string) => new Set([...Object.keys(new Skills(dir).told), ...Object.entries(loadAnswers(dir).skillYears).filter(([, y]) => y === 0).map(([k]) => k)]);
+
+/** What the skill buttons need: where to save, and which skills are still unanswered. */
+function skillLearner(store: Store, dir: string) {
+  const skills = new Skills(dir);
+  const { profile } = loadConfig(dir);
+  const open = (about: string) => askable(store.find(about)?.fit.missing ?? gaps(store, profile, answered(dir)).map((g) => g.name), profile, answered(dir));
+  return { skills, open };
+}
+
+/** The model for resumes, and a separate small allowance for form answers. Each has its own daily limit. */
+function models(cfg: Config, store: Store): { resumes?: AskJson; forms?: AskJson } {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return {};
+  const ask = geminiClient(key, process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite');
+  return { resumes: limited(ask, store, cfg.settings.maxAiCallsPerDay), forms: limited(ask, store, 20, 'ai_forms') };
+}
+
+/** After you add skills: score the open jobs again, and send the one you were looking at with a new resume. */
+async function useNewSkills(cfg: Config, dir: string, store: Store, bot: Telegram, outDir: string, finished = store.get('skills_done')): Promise<void> {
+  const about = finished || store.get('skills_done');
+  const names = JSON.parse(store.get('skills_new') ?? '[]') as string[];
+  if (!about) return;
+  store.set('skills_done', '');
+  if (!names.length) return;
+  store.set('skills_new', '[]');
+  const helps = (r: Row) => r.fit.missing.some((m) => names.includes(m));
+  let better = 0;
+  for (const row of (['matched', 'ready', 'sent'] as const).flatMap((s) => store.list(s)).filter(helps)) {
+    row.verdict.ai = undefined; // the old opinion did not know about these skills
+    store.save(row.key, { fit: scoreJob(row.job, cfg.profile, cfg.settings), verdict: row.verdict });
+    store.update(row.key, 'matched');
+    if (row.key !== about) better++;
+  }
+  const second = store.list('rejected', 5000).filter((r) => onlyScore(r) && helps(r));
+  for (const row of second) store.forget(row.key);
+
+  const row = store.find(about);
+  if (row?.status === 'matched') {
+    await makeResumes(cfg, store, outDir, 1, models(cfg, store).resumes, undefined, row);
+    const now = store.find(about)!;
+    if (now.status === 'ready') {
+      await bot.sendJob(now, cfg.settings, undefined, askable(now.fit.missing, cfg.profile, answered(dir)));
+      store.update(about, 'sent');
+    } else await bot.send(`I looked at ${now.job.title} | ${now.job.company} again. ${now.verdict.reasons.at(-1) ?? 'It still does not fit.'}`);
+  }
+  if (better || second.length) await bot.send(`Thanks. ${better} open jobs were scored again and get a new resume, and ${second.length} jobs I had dropped get a second look, all at the next search.`);
+}
+
+/** Once a week, asks about the skills that hold back the most jobs. */
+async function askGaps(cfg: Config, dir: string, store: Store, bot: Telegram, now = Date.now()): Promise<void> {
+  if (now - Number(store.get('gaps_at') ?? 0) < 7 * 86_400_000) return;
+  const found = gaps(store, cfg.profile, answered(dir));
+  if (!found.length) return;
+  await bot.askSkills(found.map((g) => g.name), '-', `These skills hold back the most jobs for you:\n${found.map((g) => `${g.name}: ${g.jobs} jobs`).join('\n')}\n\nHave you used any of them? Tap it, and I will use it from now on. Only say yes to what you can talk about in an interview.`);
+  store.set('gaps_at', String(now));
+}
+
 async function readTaps(store: Store, dir: string): Promise<Telegram | undefined> {
   const bot = telegram();
-  const taps = bot ? await bot.readUpdates(store, new Memory(dir)) : 0;
+  const taps = bot ? await bot.readUpdates(store, new Memory(dir), 0, undefined, skillLearner(store, dir)) : 0;
   if (taps) console.log(`Saved ${taps} answers from Telegram.`);
   return bot;
 }
@@ -148,17 +208,17 @@ async function readTaps(store: Store, dir: string): Promise<Telegram | undefined
 /** Applies where allowed, and sends you the rest. `quick` leaves new matches for the next search. */
 async function applyAndReport(cfg: Config, dir: string, store: Store, bot: Telegram, quick = false): Promise<AutoResult> {
   let result: AutoResult = { applied: 0, waiting: 0, shown: 0, manual: quick ? [] : store.list('ready').map((row) => ({ row, why: '' })) };
-  const idle = quick && !store.list('approved').some((r) => canAutoApply(r.job)) && !store.list('waiting').some((r) => !store.hasOpenQuestion(r.key));
+  const idle = quick && ![...store.list('approved'), ...store.list('wanted')].some((r) => canAutoApply(r.job)) && !store.list('waiting').some((r) => !store.hasOpenQuestion(r.key));
   if (cfg.settings.auto.mode !== 'off' && !idle) {
     const browser = await openBrowser();
     try {
-      result = await autoApply(cfg, dir, store, bot, browser, quick);
+      result = await autoApply(cfg, dir, store, bot, browser, quick, models(cfg, store).forms);
     } finally {
       await browser.close();
     }
   }
   for (const { row, why } of result.manual) {
-    await bot.sendJob(row, cfg.settings, why);
+    await bot.sendJob(row, cfg.settings, why, askable(row.fit.missing, cfg.profile, answered(dir)));
     store.update(row.key, 'sent');
   }
   return result;
@@ -166,6 +226,8 @@ async function applyAndReport(cfg: Config, dir: string, store: Store, bot: Teleg
 
 async function run(cfg: Config, dir: string, store: Store, limit: number, useAi: boolean, outDir = join(ROOT, 'out')): Promise<void> {
   const bot = await readTaps(store, dir);
+  cfg = loadConfig(dir); // you may have just added a skill
+  if (bot) await useNewSkills(cfg, dir, store, bot, outDir, '-'); // even if you never tapped Done
 
   console.log('Looking for jobs...');
   const extra = learnedBoards(store);
@@ -177,10 +239,7 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
   const { fresh, good } = await intake(found.jobs, cfg, store, getJson);
   console.log(`${fresh} new jobs, ${good} worth a look.`);
 
-  const key = process.env.GEMINI_API_KEY;
-  const ask = useAi && key
-    ? limited(geminiClient(key, process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'), store, cfg.settings.maxAiCallsPerDay)
-    : undefined;
+  const ask = useAi ? models(cfg, store).resumes : undefined;
   await makeResumes(cfg, store, outDir, limit, ask, getJson);
 
   const ready = store.list('ready');
@@ -189,6 +248,7 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
   } else {
     const result = await applyAndReport(cfg, dir, store, bot);
     await followUp(store, bot);
+    await askGaps(cfg, dir, store, bot);
     const problems = found.errors.length ? ` ${found.errors.length} job sources failed.` : '';
     const did = `Applied to ${result.applied}, ${result.shown} forms ready for your tap, ${result.waiting} waiting for your answers, ${result.manual.length} for you to apply to.`;
     console.log(`${did} ${store.list('matched').length} more good matches are waiting for the next run.`);
@@ -227,7 +287,7 @@ async function serveForever(): Promise<void> {
   if (!store.get('hello')) {
     await bot.send('👋 I am running on the server now. I look for jobs three times a day and react to your taps within a minute.');
     store.set('hello', '1');
-  }
+  } else await askGaps(loadConfig(dir), dir, store, bot).catch((e: Error) => console.error(e.message));
   let stop = false;
   let idle = false;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
@@ -248,13 +308,14 @@ async function serveForever(): Promise<void> {
       return run(cfg, dir, store, cfg.settings.dailyLimit, true, out);
     },
     act: async () => {
+      await useNewSkills(loadConfig(dir), dir, store, bot, join(dir, 'out'));
       const r = await applyAndReport(loadConfig(dir), dir, store, bot, true);
       console.log(`After your message: applied ${r.applied}, waiting ${r.waiting}, shown ${r.shown}, for you ${r.manual.length}`);
     },
     listen: async () => {
       idle = true;
       try {
-        return await bot.readUpdates(store, new Memory(dir), 50, () => (idle = false));
+        return await bot.readUpdates(store, new Memory(dir), 50, () => (idle = false), skillLearner(store, dir));
       } finally {
         idle = false;
       }

@@ -89,6 +89,11 @@ test('ask mode: questions first, then a picture, and it submits only after your 
   assert.match(s.sent.at(-1)!.body.caption, /also means you agree to: I agree to the Privacy Policy/);
 
   await s.tap(`ok:${s.key}`);
+  assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 0, shown: 1, manual: 0 });
+  assert.equal(s.submitted.length, 0, '"good match" only shows the form');
+
+  assert.equal(s.sent.at(-1)!.body.reply_markup.includes(`go:${s.key}`), true);
+  await s.tap(`go:${s.key}`);
   assert.deepEqual(pick(await s.go()), { applied: 1, waiting: 0, shown: 0, manual: 0 });
   assert.deepEqual(s.submitted, [{
     name: 'Asha', email: 'asha@example.com', resume: 1, cover: 0, tool: 0, city: 'Pune, Maharashtra, India',
@@ -97,7 +102,9 @@ test('ask mode: questions first, then a picture, and it submits only after your 
   assert.equal(s.store.find(s.key)!.status, 'applied');
 
   await s.go();
-  assert.equal(s.submitted.length, 1, 'never applies twice');
+  await s.tap(`go:${s.key}`);
+  await s.go();
+  assert.equal(s.submitted.length, 1, 'never applies twice, even if you tap the old button again');
   await s.tap(`iv:${s.key}`);
   assert.equal(s.store.examples()[0]!.status, 'interview');
 });
@@ -201,6 +208,54 @@ test('a crash while submitting is reported once and never tried again', async ()
   assert.equal(s.sent.length, 1);
   await s.go();
   assert.equal(s.submitted.length <= 1, true);
+});
+
+const ready = (html: string) => {
+  const s = setup('on', html);
+  s.cfg.settings.auto.agreeToPrivacyNotice = true;
+  new Memory(s.dir).add('Which code editor do you use?', 'VS Code');
+  new Memory(s.dir).add('Have you worked on a platform team?', 'No');
+  return s;
+};
+
+test('presses a button that is shown in capitals by styling, as on Lever', async () => {
+  const s = ready(HTML.replace('<style>', '<style>button{text-transform:uppercase}'));
+  assert.equal((await s.go()).applied, 1);
+  assert.equal(s.submitted.length, 1);
+});
+
+test('a cookie notice over the button is refused, never accepted', async () => {
+  const notice = (label: string) => `<div id="ck" style="position:fixed;inset:0;background:#fff;z-index:9"><button onclick="window.ok=1">Accept all</button><button onclick="document.getElementById('ck').remove()">${label}</button></div>`;
+  assert.equal((await ready(HTML.replace('<main', `${notice('Reject all')}<main`)).go()).applied, 1);
+});
+
+test('when the button cannot be pressed it tries once more, says nothing was sent, and you can retry', async () => {
+  const s = ready(HTML.replace('<button type="submit"', '<div style="position:relative;height:0"><div style="position:absolute;top:0;left:0;width:500px;height:80px;z-index:9"></div></div><button type="submit"'));
+  const r = await s.go();
+  assert.match(r.manual[0]!.why, /could not press[\s\S]*Nothing was sent/);
+  assert.equal(r.manual.length, 1);
+  assert.equal(s.submitted.length, 0);
+});
+
+test('a form that rejects an answer is reported in its own words', async () => {
+  const s = ready(HTML.replace("$('go').onclick = () => {", "$('go').onclick = () => { $('form').insertAdjacentHTML('beforeend', '<p role=alert>Phone number is missing</p>'); return;"));
+  assert.match((await s.go()).manual[0]!.why, /did not accept it: Phone number is missing\. Nothing was sent/);
+});
+
+test('"it did not go through" fills the form again, and is not a vote against the job', async () => {
+  const s = ready(HTML.replace("if (r.ok) $('form')", "if (false) $('form')"));
+  await s.go();
+  assert.match(s.sent.at(-1)!.body.caption, /look for an email from them first/);
+  await s.tap(`go:${s.key}`);
+  assert.equal(s.store.find(s.key)!.status, 'check', 'an old Submit button does nothing');
+  await s.tap(`no:${s.key}`);
+  assert.deepEqual([s.store.find(s.key)!.status, s.store.find(s.key)!.vote], ['wanted', null]);
+});
+
+test('after three stops at one kind of site, it leaves that site to you', async () => {
+  const s = ready('<p>Your request was blocked.</p>');
+  for (let i = 0; i < 3; i++) assert.match((await s.go()).manual[0]!.why, /does not let my server in/);
+  assert.match((await s.go()).manual[0]!.why, /keeps asking for a person/);
 });
 
 test('a page that fails to load is tried once more, then handed over', async () => {

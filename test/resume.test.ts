@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { Memory } from '../src/answers.ts';
 import { loadConfig } from '../src/config.ts';
 import { assertResumeIsSafe, checkRewrite } from '../src/guard.ts';
-import { resumeHtml } from '../src/render.ts';
+import { openBrowser, resumeHtml, writePdf } from '../src/render.ts';
 import { Store } from '../src/store.ts';
 import { tailorResume, selectResume } from '../src/tailor.ts';
 import { jobCaption, Telegram } from '../src/telegram.ts';
@@ -93,7 +96,17 @@ test('Telegram: caption is escaped, and only taps from your own chat count', asy
   const updates = [tap(5, 999, `no:${row.key}`), tap(6, 42, `ok:${row.key}`)];
   t.mock.method(globalThis, 'fetch', async (url: string) => Response.json({ ok: true, result: url.endsWith('getUpdates') ? updates : true }));
   assert.equal(await new Telegram('token', '42').readUpdates(store, new Memory('.')), 1);
-  assert.equal(store.list('approved').length, 1);
+  assert.equal(store.list('wanted').length, 1);
   assert.equal(store.get('telegram_offset'), '7');
   store.close();
+});
+
+test('a resume that is too long is shortened to one page, last project first', async () => {
+  const { profile } = loadConfig('examples/private', new Date('2026-12-25'));
+  const r = selectResume(job, profile);
+  r.projects = Array.from({ length: 4 }, (_, i) => ({ ...r.projects[0]!, id: `P${i}`, name: `Project ${i}`, bullets: Array.from({ length: 5 }, (_, k) => `Line ${i}${k} ${'about real work done here '.repeat(8)}`) }));
+  const path = join(mkdtempSync(join(tmpdir(), 'pdf-')), 'r.pdf');
+  const browser = await openBrowser();
+  await writePdf(browser, r, path, []).finally(() => browser.close());
+  assert.equal(readFileSync(path, 'latin1').match(/\/Type\s*\/Page\b/g)!.length, 1);
 });

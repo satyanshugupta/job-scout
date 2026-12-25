@@ -6,7 +6,7 @@ import type { Status, Store } from './store.ts';
 import type { Job } from './types.ts';
 
 const FILES = ['profile.json', 'settings.json', 'answers.json'];
-const KEEP: Status[] = ['sent', 'waiting', 'approved', 'skipped', 'applied', 'check', 'interview', 'declined', 'noreply'];
+const KEEP: Status[] = ['sent', 'waiting', 'wanted', 'approved', 'skipped', 'applied', 'check', 'interview', 'declined', 'noreply'];
 
 interface Pack {
   files: Record<string, string>;

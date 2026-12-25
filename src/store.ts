@@ -4,7 +4,8 @@ import { companyKey } from './text.ts';
 import type { Job, Score, Verdict } from './types.ts';
 
 export type Status =
-  | 'rejected' | 'matched' | 'ready' | 'sent' | 'waiting' | 'approved' | 'skipped'
+  /** wanted: you like it, so prepare the form. approved: you saw the filled form and said submit. */
+  | 'rejected' | 'matched' | 'ready' | 'sent' | 'waiting' | 'wanted' | 'approved' | 'skipped'
   | 'applied' | 'check' | 'interview' | 'declined' | 'noreply';
 
 export interface Question {
@@ -56,6 +57,11 @@ export class Store {
     const have = new Set(this.#db.prepare('PRAGMA table_info(jobs)').all().map((c) => c.name));
     if (!have.has('vote')) this.#db.exec('ALTER TABLE jobs ADD COLUMN vote INTEGER');
     if (!have.has('changed_at')) this.#db.exec('ALTER TABLE jobs ADD COLUMN changed_at TEXT');
+    // Before 0.5 a tap on "Good match" also meant "submit it". Those forms are shown to you first now.
+    if (!this.get('wanted_split')) {
+      this.#db.exec("UPDATE jobs SET status = 'wanted' WHERE status = 'approved'");
+      this.set('wanted_split', '1');
+    }
   }
 
   has(job: Job): boolean {
@@ -83,10 +89,15 @@ export class Store {
     this.vote(jobKey(job), vote);
   }
 
-  save(key: string, change: { job?: Job; verdict?: Verdict; score?: number }): void {
+  /** Treats a job as new again. */
+  forget(key: string): void {
+    this.#db.prepare('DELETE FROM jobs WHERE key = ?').run(key);
+  }
+
+  save(key: string, change: { job?: Job; verdict?: Verdict; fit?: Score }): void {
     if (change.job) this.#db.prepare('UPDATE jobs SET job = ? WHERE key = ?').run(JSON.stringify(change.job), key);
     if (change.verdict) this.#db.prepare('UPDATE jobs SET verdict = ? WHERE key = ?').run(JSON.stringify(change.verdict), key);
-    if (change.score !== undefined) this.#db.prepare('UPDATE jobs SET score = ? WHERE key = ?').run(change.score, key);
+    if (change.fit) this.#db.prepare('UPDATE jobs SET fit = ?, score = ? WHERE key = ?').run(JSON.stringify(change.fit), change.fit.total, key);
   }
 
   list(status: Status, limit = 1000): Row[] {

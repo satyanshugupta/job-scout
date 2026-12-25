@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { chromium, type Browser } from 'playwright';
 import { assertResumeIsSafe } from './guard.ts';
@@ -48,14 +48,25 @@ export async function openBrowser(): Promise<Browser> {
   });
 }
 
+/** One line fewer: from the last project that can spare one, since the best matches come first. */
+function shorter(r: Resume): Resume | undefined {
+  const at = r.projects.findLastIndex((p) => p.bullets.length > 1);
+  if (at < 0) return undefined;
+  return { ...r, projects: r.projects.map((p, i) => (i === at ? { ...p, bullets: p.bullets.slice(0, -1) } : p)) };
+}
+
+/** Writes the resume, shortened until it fits on one page. */
 export async function writePdf(browser: Browser, resume: Resume, path: string, neverClaim: string[]): Promise<void> {
-  const html = resumeHtml(resume);
-  assertResumeIsSafe(htmlToText(html), neverClaim);
+  assertResumeIsSafe(htmlToText(resumeHtml(resume)), neverClaim);
   await mkdir(dirname(path), { recursive: true });
   const page = await browser.newPage({ javaScriptEnabled: false });
   try {
-    await page.setContent(html);
-    await page.pdf({ path, preferCSSPageSize: true, tagged: true });
+    for (let r: Resume | undefined = resume; r; r = shorter(r)) {
+      await page.setContent(resumeHtml(r));
+      const pdf = await page.pdf({ preferCSSPageSize: true, tagged: true });
+      await writeFile(path, pdf);
+      if ((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length <= 1) return;
+    }
   } finally {
     await page.close();
   }

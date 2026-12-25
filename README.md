@@ -101,7 +101,7 @@ For each good match it looks for the company's own form on Greenhouse, Lever or 
 
 | Mode | What it does |
 |---|---|
-| `ask` (default) | Sends you a picture of the filled form. Your ✅ lets the next run submit it |
+| `ask` (default) | Sends you a picture of the filled form. It submits only after you tap **Submit it** under that picture |
 | `on` | Submits by itself when every guardrail passes |
 | `off` | Never touches forms |
 
@@ -117,18 +117,24 @@ A job is handed to you instead of being submitted if any one of these is true:
 - you applied to the same company within `auto.companyGapDays`, or reached `auto.dailyMax`
 - the site shows a CAPTCHA, which is never solved or worked around
 
-If it presses Submit and sees no confirmation, it tells you and never tries again.
+### When something goes wrong
+
+It watches whether the page really sent anything. If nothing left the page, it tries once more on a fresh page, and then tells you what the form complained about. If something may have been sent, it never sends it again by itself: you get a picture of the page and can answer "it went through" or "try again". When one kind of site turns it away three times in a row, it leaves that site's jobs to you for two weeks.
 
 ### Answers
 
 - **It never guesses.** An unknown required question is asked on Telegram. Short answers are remembered for next time.
 - **It never rounds up.** 1.9 years becomes "almost 2 years", or 1 when a form wants a whole number. If two choices could fit, it asks.
+- **It recognises the same question in other words,** with the optional AI. Technologies and numbers must match exactly, and only the questions are sent, not your answers.
+- **It drafts long answers** from your own profile, through the same guard as the resume. You tap to use the draft or reply with your own words.
 - **It leaves some things to you:** passwords, ID numbers, and personal questions such as gender or disability.
 - **It stays off job boards that restrict bots,** including LinkedIn, Naukri, Indeed and Himalayas. It works on the company's own form.
 
 ## How it learns
 
 Every ✅, ❌, interview and rejection is an example. After ten, each trait of a job (a technology, a word in the title, the source) gets its average result, pulled towards zero until there is enough evidence. An interview counts four times as much as a tap. Learning can move a score by at most 15 points and can never switch off a hard rule. `npm run scout -- learned` shows what it knows.
+
+It also learns your skills. When a job wants something your profile does not mention, tap **I know some of these skills**, choose how long you have used it, and it counts from then on: in scores, on resumes and in forms. Open jobs are scored again, and jobs dropped only for their score get a second look. Once a week it asks about the skills that hold back the most jobs. "Never used it" is remembered too, so it does not ask twice.
 
 ## Where jobs come from
 
@@ -160,6 +166,8 @@ It does not log in to LinkedIn, Naukri or Indeed, because their terms do not all
 | `src/apply.ts` | The hands-on apply session |
 | `src/direct.ts` | Finds the company's own form for a job seen on a board |
 | `src/learn.ts` | Learns from taps and results |
+| `src/skills.ts` | Skills you add from Telegram |
+| `src/assist.ts` | Same question in other words, and drafts for long answers |
 | `src/schedule.ts` | Background runs on Linux |
 | `src/serve.ts`, `src/cloud.ts` | The always-on version, and moving your settings to a server |
 | `src/render.ts` | Resume to PDF |
@@ -178,6 +186,6 @@ These projects shaped parts of this one:
 
 ## Status
 
-Version 0.4 finds, scores, tailors, applies, learns and runs without a laptop.
+Version 0.5 finds, scores, tailors, applies, learns and runs without a laptop.
 
 Please do not run the job search itself on GitHub's hosted Actions runners. GitHub's terms allow those only for building, testing and publishing a project. The workflow here only runs the tests.

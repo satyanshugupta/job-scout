@@ -73,6 +73,18 @@ const TECH: Record<string, RegExp> = {
 
 export const TECH_NAMES = Object.keys(TECH);
 
+const GROUPS: Record<string, string[]> = {
+  Languages: ['JavaScript', 'TypeScript', 'HTML', 'CSS', 'SQL', 'Python', 'Java', 'Kotlin', 'Go', 'Rust', 'Ruby', 'PHP', '.NET'],
+  'Front end': ['React', 'React Native', 'Next.js', 'Vue.js', 'Angular', 'Svelte', 'Redux', 'Vuex', 'Vuetify', 'Tailwind CSS', 'Bootstrap'],
+  Databases: ['PostgreSQL', 'MySQL', 'MongoDB', 'DynamoDB', 'Redis'],
+  Cloud: ['AWS', 'AWS Lambda', 'Amazon S3', 'Amazon SQS', 'Amazon SES', 'Serverless Framework', 'Azure', 'GCP', 'Docker', 'Kubernetes', 'Terraform', 'CI/CD', 'Git'],
+  'AI engineering': ['OpenAI API', 'Whisper', 'LLMs', 'Prompt engineering', 'AI agents', 'Claude Code', 'Cursor', 'RAG'],
+  Testing: ['Jest', 'Cypress', 'Playwright'],
+};
+
+/** The resume heading a technology belongs under. */
+export const groupOf = (name: string) => Object.keys(GROUPS).find((g) => GROUPS[g]!.includes(name)) ?? 'Back end';
+
 export function findTech(text: string): Set<string> {
   const found = new Set<string>();
   for (const [name, pattern] of Object.entries(TECH)) if (pattern.test(text)) found.add(name);
