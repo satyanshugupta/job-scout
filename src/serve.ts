@@ -38,23 +38,54 @@ export interface Serving {
   now?: () => Date;
 }
 
+const TRIES = 3;
+const RETRY_MINUTES = 10;
+
 export async function serve(s: Serving): Promise<void> {
-  const attempt = async (what: string, job: () => Promise<void>) => {
+  const now = () => s.now?.() ?? new Date();
+  const act = async () => {
     try {
-      await job();
+      await s.act();
     } catch (e) {
-      console.error(`${what} failed: ${(e as Error).message}`);
-      if (!s.stopped()) await s.report(`⚠️ ${what} failed: ${(e as Error).message.slice(0, 200)}`).catch(() => {});
+      console.error(`Applying failed: ${(e as Error).message}`);
+      if (!s.stopped()) await s.report(`⚠️ Applying failed: ${(e as Error).message.slice(0, 200)}`).catch(() => {});
     }
   };
-  while (!s.stopped()) {
-    const slot = currentSlot(s.times, s.timeZone, s.now?.());
-    if (s.store.get('last_slot') !== slot) {
-      s.store.set('last_slot', slot); // before the work, so a crash cannot cause an endless loop
-      await attempt('The job search', s.run);
-    }
+  /** A failed search is tried again soon, not hours later, and you hear about it only if every try fails. */
+  const search = async (slot: string) => {
+    const tries = Number(s.store.get('search_tries') ?? 0) + 1;
+    s.store.set('last_slot', slot); // before the work, so a crash cannot cause an endless loop
+    s.store.set('run_now', '');
+    s.store.set('search_tries', String(tries));
+    s.store.set('retry_at', tries < TRIES ? String(now().getTime() + RETRY_MINUTES * 60_000) : '');
     try {
-      if ((await s.listen()) > 0) await attempt('Applying', s.act);
+      await s.run();
+      s.store.set('retry_at', '');
+      s.store.set('search_tries', '0');
+      s.store.set('last_done', slot);
+    } catch (e) {
+      const why = (e as Error).message;
+      console.error(`The job search failed (try ${tries} of ${TRIES}): ${why}`);
+      if (tries < TRIES) return;
+      s.store.set('search_tries', '0');
+      if (!s.stopped()) await s.report(`⚠️ The job search failed ${TRIES} times: ${why.slice(0, 200)}. I will try again at the next search time, or send /search.`).catch(() => {});
+    }
+  };
+
+  // A search that a restart or an older version cut short is made up for.
+  if (s.store.get('last_slot') && s.store.get('last_done') !== s.store.get('last_slot') && !Number(s.store.get('search_tries') ?? 0)) s.store.set('run_now', '1');
+  while (!s.stopped()) {
+    const slot = currentSlot(s.times, s.timeZone, now());
+    const due = s.store.get('last_slot') !== slot;
+    const retry = Number(s.store.get('retry_at') || Infinity) <= now().getTime();
+    if (due || s.store.get('run_now')) s.store.set('search_tries', '0');
+    if (due || retry || s.store.get('run_now')) {
+      await search(slot);
+      await act(); // whatever you tapped or answered during the search
+    }
+    if (s.stopped()) break;
+    try {
+      if ((await s.listen()) > 0) await act();
     } catch (e) {
       // 409 means another copy is reading the same bot, usually on your laptop.
       console.error((e as Error).message);

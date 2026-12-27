@@ -19,6 +19,13 @@ function read<T>(dir: string, file: string): T {
   }
 }
 
+/** What you chose on Telegram replaces the file. "By myself" includes the plain notices, as the message says. */
+export function withMode(cfg: Config, chosen: string | undefined): Config {
+  if (chosen !== 'on' && chosen !== 'ask') return cfg;
+  const auto = { ...cfg.settings.auto, mode: chosen, agreeToPrivacyNotice: chosen === 'on' || cfg.settings.auto.agreeToPrivacyNotice } as AutoSettings;
+  return { ...cfg, settings: { ...cfg.settings, auto } };
+}
+
 export interface Config { profile: Profile; settings: Settings }
 
 /** Total years are worked out on the day, so the resume and the filters never go out of date. */

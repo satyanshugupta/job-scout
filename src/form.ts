@@ -1,5 +1,5 @@
 import type { Frame, Page } from 'playwright';
-import { decide, isReusable, type Context, type Field } from './answers.ts';
+import { decide, isReusable, normalise, type Context, type Field } from './answers.ts';
 
 interface Found extends Field { index: number; filled: boolean }
 
@@ -192,14 +192,19 @@ export async function fillFrame(frame: Frame, c: Context, resume: string, askPer
       if (f.kind === 'combobox') f.options = await openChoices(frame, f, c);
       if (f.kind === 'combobox' && !f.options?.length) {
         report.yours.push(`${name} (pick from the list)${f.required ? ' REQUIRED' : ''}`);
-        if (f.required) report.blocked.push(name);
+        // Ask how it should read. If your own answer is not in the list either, only you can finish it.
+        const open = decide({ ...f, options: undefined }, c);
+        if (f.required && open.do !== 'leave' && c.learned[normalise(f.label)] === undefined) {
+          report.unknown.push({ kind: 'text', label: f.label, required: true, why: `This is a search box, and ${open.do === 'fill' ? `"${short(open.value)}" found nothing` : 'I need the word to search for'}. Type it the way the list would show it.`, reusable: isReusable({ ...f, kind: 'text' }) });
+        } else if (f.required) report.blocked.push(name);
         continue;
       }
       let d = f.kind === 'combobox' && f.options!.length === 1 && /city|location/i.test(f.label) ? { do: 'fill' as const, value: f.options![0]! } : decide(f, c);
       if (d.do === 'ask') {
+        if (f.kind === 'checkbox') f.options = ['Yes', 'No'];
         const typed = f.required ? await askPerson(f, d.why) : undefined;
         if (f.required && !typed) report.unknown.push({ kind: f.kind, label: f.label, required: true, options: f.options, why: d.why, reusable: isReusable(f) });
-        d = typed ? { do: 'fill', value: typed } : { do: 'leave', why: d.why };
+        d = typed && !(f.kind === 'checkbox' && typed === 'No') ? { do: 'fill', value: typed } : { do: 'leave', why: d.why };
       } else if (d.do === 'leave' && f.required) {
         (d.consent ? report.consents : report.blocked).push(name);
       }

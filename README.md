@@ -97,37 +97,39 @@ After you change a private file, repeat steps 1 and 3. What the server has learn
 
 ## Applying
 
-For each good match it looks for the company's own form on Greenhouse, Lever or Ashby, fills it in and attaches the resume made for that job. `auto.mode` in `settings.json` decides what happens next:
+For each good match it looks for the company's own form on Greenhouse, Lever or Ashby, fills it in and attaches the resume made for that job. `auto.mode` in `settings.json`, or `/auto` on Telegram, decides what happens next:
 
 | Mode | What it does |
 |---|---|
 | `ask` (default) | Sends you a picture of the filled form. It submits only after you tap **Submit it** under that picture |
-| `on` | Submits by itself when every guardrail passes |
+| `on` | Submits by itself when every guardrail passes, and shows you the form when one does not |
 | `off` | Never touches forms |
 
 For every other job it sends you the link and the resume. `npm run scout -- apply` opens those in a browser window and helps you fill them in, and you press Submit.
 
 ### Guardrails
 
-A job is handed to you instead of being submitted if any one of these is true:
+The form is filled in, but shown to you instead of being sent, if any one of these is true:
 
 - the score is below `auto.minScore`, or the AI check is not "good"
 - the location, remote status or job type is unclear, or it asks for more years than you have
-- a required question has no known answer, or a notice needs your agreement
-- you applied to the same company within `auto.companyGapDays`, or reached `auto.dailyMax`
-- the site shows a CAPTCHA, which is never solved or worked around
+- a notice needs your agreement, `auto.dailyMax` is reached, or you asked for the job yourself by tapping
+
+You get only the link and the resume if you applied to the same company within `auto.companyGapDays`, if the form wants something only you may enter, or if the site shows a CAPTCHA, which is never solved or worked around.
 
 ### When something goes wrong
+
+A dropped connection is tried again, and a failed search runs again ten minutes later instead of waiting for the next set time. You hear about it only after three failures. `/search` starts one at once.
 
 It watches whether the page really sent anything. If nothing left the page, it tries once more on a fresh page, and then tells you what the form complained about. If something may have been sent, it never sends it again by itself: you get a picture of the page and can answer "it went through" or "try again". When one kind of site turns it away three times in a row, it leaves that site's jobs to you for two weeks.
 
 ### Answers
 
-- **It never guesses.** An unknown required question is asked on Telegram. Short answers are remembered for next time.
+- **It never guesses.** An unknown required question is asked on Telegram, one at a time. Tap a choice, tick several, type a word to search a long list, or write your own answer. You can also put it off, change it later or skip the job. Short answers are remembered, so the same question is asked once for all jobs.
 - **It never rounds up.** 1.9 years becomes "almost 2 years", or 1 when a form wants a whole number. If two choices could fit, it asks.
 - **It recognises the same question in other words,** with the optional AI. Technologies and numbers must match exactly, and only the questions are sent, not your answers.
 - **It drafts long answers** from your own profile, through the same guard as the resume. You tap to use the draft or reply with your own words.
-- **It leaves some things to you:** passwords, ID numbers, and personal questions such as gender or disability.
+- **It leaves some things to you:** passwords, ID numbers and your date of birth are never asked for. Personal questions such as gender stay blank unless the form insists, and then it asks you.
 - **It stays off job boards that restrict bots,** including LinkedIn, Naukri, Indeed and Himalayas. It works on the company's own form.
 
 ## How it learns
@@ -186,6 +188,6 @@ These projects shaped parts of this one:
 
 ## Status
 
-Version 0.5 finds, scores, tailors, applies, learns and runs without a laptop.
+Version 0.6 finds, scores, tailors, applies, learns and runs without a laptop.
 
 Please do not run the job search itself on GitHub's hosted Actions runners. GitHub's terms allow those only for building, testing and publishing a project. The workflow here only runs the tests.

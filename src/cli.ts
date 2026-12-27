@@ -6,7 +6,7 @@ import { loadAnswers, Memory } from './answers.ts';
 import { apply } from './apply.ts';
 import { autoApply, type AutoResult } from './auto.ts';
 import { exportForCloud, importFiles, importSeen } from './cloud.ts';
-import { loadConfig, unknownTags, type Config } from './config.ts';
+import { loadConfig, unknownTags, withMode, type Config } from './config.ts';
 import { askable, gaps, onlyScore, Skills } from './skills.ts';
 import { findDirect, learnedBoards } from './direct.ts';
 import { checkJob } from './filter.ts';
@@ -145,9 +145,9 @@ const answered = (dir: string) => new Set([...Object.keys(new Skills(dir).told),
 /** What the skill buttons need: where to save, and which skills are still unanswered. */
 function skillLearner(store: Store, dir: string) {
   const skills = new Skills(dir);
-  const { profile } = loadConfig(dir);
+  const { profile, settings } = loadConfig(dir);
   const open = (about: string) => askable(store.find(about)?.fit.missing ?? gaps(store, profile, answered(dir)).map((g) => g.name), profile, answered(dir));
-  return { skills, open };
+  return { skills, open, settings };
 }
 
 /** The model for resumes, and a separate small allowance for form answers. Each has its own daily limit. */
@@ -200,26 +200,32 @@ async function askGaps(cfg: Config, dir: string, store: Store, bot: Telegram, no
 
 async function readTaps(store: Store, dir: string): Promise<Telegram | undefined> {
   const bot = telegram();
-  const taps = bot ? await bot.readUpdates(store, new Memory(dir), 0, undefined, skillLearner(store, dir)) : 0;
+  // The search goes on without your latest taps if Telegram cannot be reached. They are read later.
+  const taps = await bot?.readUpdates(store, new Memory(dir), 0, undefined, skillLearner(store, dir)).catch((e: Error) => console.error(e.message));
   if (taps) console.log(`Saved ${taps} answers from Telegram.`);
   return bot;
 }
 
 /** Applies where allowed, and sends you the rest. `quick` leaves new matches for the next search. */
 async function applyAndReport(cfg: Config, dir: string, store: Store, bot: Telegram, quick = false): Promise<AutoResult> {
+  cfg = withMode(cfg, store.get('auto_mode'));
   let result: AutoResult = { applied: 0, waiting: 0, shown: 0, manual: quick ? [] : store.list('ready').map((row) => ({ row, why: '' })) };
   const idle = quick && ![...store.list('approved'), ...store.list('wanted')].some((r) => canAutoApply(r.job)) && !store.list('waiting').some((r) => !store.hasOpenQuestion(r.key));
   if (cfg.settings.auto.mode !== 'off' && !idle) {
     const browser = await openBrowser();
     try {
-      result = await autoApply(cfg, dir, store, bot, browser, quick, models(cfg, store).forms);
+      result = await autoApply(cfg, dir, store, bot, browser, quick, models(cfg, store).forms, () => bot.readUpdates(store, new Memory(dir), 0, undefined, skillLearner(store, dir)));
     } finally {
       await browser.close();
     }
   }
   for (const { row, why } of result.manual) {
-    await bot.sendJob(row, cfg.settings, why, askable(row.fit.missing, cfg.profile, answered(dir)));
-    store.update(row.key, 'sent');
+    try {
+      await bot.sendJob(row, cfg.settings, why, askable(row.fit.missing, cfg.profile, answered(dir)));
+      store.update(row.key, 'sent');
+    } catch (e) {
+      console.error(`${row.job.title} | ${row.job.company} was not sent to you: ${(e as Error).message}`); // the next run tries again
+    }
   }
   return result;
 }
@@ -236,6 +242,7 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
   const found = await fetchAll({ ...cfg.settings, boards: { greenhouse: merge('greenhouse'), lever: merge('lever'), ashby: merge('ashby') } });
   for (const [name, n] of Object.entries(found.counts)) console.log(`  ${name}: ${n}`);
   for (const err of found.errors) console.warn(`  Problem with ${err}`);
+  if (found.errors.length && !found.jobs.length) throw new Error('no job site answered');
   const { fresh, good } = await intake(found.jobs, cfg, store, getJson);
   console.log(`${fresh} new jobs, ${good} worth a look.`);
 
@@ -250,11 +257,16 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
     await followUp(store, bot);
     await askGaps(cfg, dir, store, bot);
     const problems = found.errors.length ? ` ${found.errors.length} job sources failed.` : '';
-    const did = `Applied to ${result.applied}, ${result.shown} forms ready for your tap, ${result.waiting} waiting for your answers, ${result.manual.length} for you to apply to.`;
-    console.log(`${did} ${store.list('matched').length} more good matches are waiting for the next run.`);
-    await bot.send(`Checked ${found.jobs.length} jobs, ${fresh} new. ${did}${problems}`);
+    const left = store.list('matched').length + store.list('ready').length;
+    const did = [
+      `✅ Applied by myself: ${result.applied}`, `👀 Forms waiting for your "Submit it": ${result.shown}`,
+      `❓ Jobs waiting for your answers: ${store.list('waiting').length}`, `✋ Only you can apply: ${result.manual.length}`,
+      ...(left ? [`⏳ Left for the next search: ${left}`] : []),
+    ];
+    console.log(did.join(' | '));
+    await bot.send(`Checked ${found.jobs.length} jobs, ${fresh} new.${problems}\n\n${did.join('\n')}`);
+    await bot.askNext(store, new Memory(dir), true); // last, so the question is at the bottom of the chat
   }
-  if (found.errors.length && !found.jobs.length) process.exitCode = 1;
 }
 
 /** Asks once about old applications, and once a week says what it has learned. */
@@ -269,6 +281,22 @@ async function followUp(store: Store, bot: Telegram, now = Date.now()): Promise<
     await bot.send(summary(learn(store.examples())));
     store.set('lesson_at', String(now));
   }
+}
+
+/**
+ * Once, after moving to version 0.6: jobs that older versions handed back without opening the form get another go.
+ * They count as asked for by you, so each form is shown to you first.
+ */
+async function whatIsNew(cfg: Config, store: Store, bot: Telegram): Promise<void> {
+  if (store.get('new_060')) return;
+  const back = store.list('sent').filter((r) => r.vote === null && r.verdict.ok && r.resume && existsSync(r.resume) && canAutoApply(r.job) && Date.now() - Date.parse(r.changedAt ?? '') < 5 * 86_400_000);
+  for (const r of back) {
+    store.set(`show:${r.key}`, '1');
+    store.update(r.key, 'ready');
+  }
+  store.set('new_060', '1');
+  const again = back.length ? ` I will also fill in the forms of ${back.length} jobs I had only sent you as links.` : '';
+  await bot.offerMode(cfg.settings.auto.mode === 'on' ? 'on' : 'ask', cfg.settings, `🔧 I was updated. I now open the form of every good match, and when it asks something I do not know, I ask you here, one question at a time. Tap a choice or type your answer.${again}\n\n`);
 }
 
 /** Runs until the server stops it. */
@@ -287,7 +315,12 @@ async function serveForever(): Promise<void> {
   if (!store.get('hello')) {
     await bot.send('👋 I am running on the server now. I look for jobs three times a day and react to your taps within a minute.');
     store.set('hello', '1');
+    store.set('new_060', '1');
+    const { settings } = loadConfig(dir);
+    await bot.offerMode(settings.auto.mode === 'on' ? 'on' : 'ask', settings);
   } else await askGaps(loadConfig(dir), dir, store, bot).catch((e: Error) => console.error(e.message));
+  await bot.showCommands().catch((e: Error) => console.error(e.message));
+  await whatIsNew(loadConfig(dir), store, bot).catch((e: Error) => console.error(e.message));
   let stop = false;
   let idle = false;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {

@@ -16,6 +16,12 @@ export interface Question {
   /** Safe to use again for other jobs. */
   reusable: boolean;
   answer: string | null;
+  /** The Telegram message that asked it, or null while it waits its turn. */
+  message: number | null;
+  /** Several choices may be right. */
+  many: boolean;
+  /** What you should know before you answer. */
+  why: string;
 }
 
 export interface Row {
@@ -37,6 +43,11 @@ export function jobKey(job: Job): string {
   return createHash('sha256').update(`${companyKey(job.company)}|${title}`).digest('hex').slice(0, 16);
 }
 
+const toQuestion = (r: Record<string, unknown>): Question => ({
+  id: Number(r.id), jobKey: String(r.job_key), label: String(r.label), reusable: r.reusable === 1, many: r.many === 1, why: String(r.why ?? ''),
+  options: r.options ? (JSON.parse(String(r.options)) as string[]) : null, answer: r.answer as string | null, message: r.message as number | null,
+});
+
 export class Store {
   #db: DatabaseSync;
 
@@ -57,6 +68,8 @@ export class Store {
     const have = new Set(this.#db.prepare('PRAGMA table_info(jobs)').all().map((c) => c.name));
     if (!have.has('vote')) this.#db.exec('ALTER TABLE jobs ADD COLUMN vote INTEGER');
     if (!have.has('changed_at')) this.#db.exec('ALTER TABLE jobs ADD COLUMN changed_at TEXT');
+    const asks = new Set(this.#db.prepare('PRAGMA table_info(questions)').all().map((c) => c.name));
+    if (!asks.has('many')) this.#db.exec("ALTER TABLE questions ADD COLUMN many INTEGER NOT NULL DEFAULT 0; ALTER TABLE questions ADD COLUMN why TEXT NOT NULL DEFAULT ''; ALTER TABLE questions ADD COLUMN turn INTEGER NOT NULL DEFAULT 0");
     // Before 0.5 a tap on "Good match" also meant "submit it". Those forms are shown to you first now.
     if (!this.get('wanted_split')) {
       this.#db.exec("UPDATE jobs SET status = 'wanted' WHERE status = 'approved'");
@@ -134,11 +147,32 @@ export class Store {
   }
 
   /** Returns the new question's ID, or undefined if the same question is already open. */
-  ask(jobKey: string, label: string, options: string[] | undefined, reusable: boolean): number | undefined {
-    const open = this.#db.prepare('SELECT 1 FROM questions WHERE answer IS NULL AND label = ? AND (job_key = ? OR reusable = 1)').get(label, jobKey);
+  ask(jobKey: string, label: string, options: string[] | undefined, reusable: boolean, many = false, why = ''): number | undefined {
+    const open = this.#db.prepare('SELECT 1 FROM questions WHERE answer IS NULL AND label = ? AND job_key = ?').get(label, jobKey);
     if (open) return undefined;
-    return Number(this.#db.prepare('INSERT INTO questions (job_key, label, options, reusable) VALUES (?, ?, ?, ?)')
-      .run(jobKey, label, options ? JSON.stringify(options) : null, Number(reusable)).lastInsertRowid);
+    return Number(this.#db.prepare('INSERT INTO questions (job_key, label, options, reusable, many, why) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(jobKey, label, options ? JSON.stringify(options) : null, Number(reusable), Number(many), why).lastInsertRowid);
+  }
+
+  /** Unanswered questions for jobs that still wait for them, in the order to ask. */
+  openQuestions(): Question[] {
+    return this.#db.prepare("SELECT q.* FROM questions q JOIN jobs j ON j.key = q.job_key WHERE q.answer IS NULL AND j.status = 'waiting' ORDER BY q.turn, q.id").all().map(toQuestion);
+  }
+
+  /** Puts a question at the end of the line. */
+  later(id: number): void {
+    this.#db.prepare('UPDATE questions SET message = NULL, turn = (SELECT max(turn) FROM questions) + 1 WHERE id = ?').run(id);
+  }
+
+  /** Takes an answer back and asks again first. */
+  reopen(id: number): void {
+    this.#db.prepare('UPDATE questions SET answer = NULL, message = NULL, turn = (SELECT min(turn) FROM questions) - 1 WHERE id = ?').run(id);
+  }
+
+  /** How many questions this job has had, and how many are answered. */
+  progress(jobKey: string): { all: number; done: number } {
+    const r = this.#db.prepare('SELECT count(*) AS n, count(answer) AS done FROM questions WHERE job_key = ?').get(jobKey)!;
+    return { all: Number(r.n), done: Number(r.done) };
   }
 
   asked(id: number, message: number): void {
@@ -147,10 +181,7 @@ export class Store {
 
   question(by: 'id' | 'message', value: number): Question | undefined {
     const r = this.#db.prepare(`SELECT * FROM questions WHERE ${by} = ?`).get(value);
-    return r && {
-      id: Number(r.id), jobKey: String(r.job_key), label: String(r.label), reusable: r.reusable === 1,
-      options: r.options ? (JSON.parse(String(r.options)) as string[]) : null, answer: r.answer as string | null,
-    };
+    return r && toQuestion(r);
   }
 
   answer(id: number, answer: string): void {

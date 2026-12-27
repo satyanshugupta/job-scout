@@ -6,9 +6,10 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Browser } from 'playwright';
 import { Memory } from '../src/answers.ts';
-import { autoApply, holdReason } from '../src/auto.ts';
-import { loadConfig } from '../src/config.ts';
+import { autoApply, doubt, holdReason } from '../src/auto.ts';
+import { loadConfig, withMode } from '../src/config.ts';
 import { openBrowser } from '../src/render.ts';
+import { Skills } from '../src/skills.ts';
 import { Store, type Row } from '../src/store.ts';
 import { canAutoApply, isAutoSite, openForm } from '../src/submit.ts';
 import { Telegram } from '../src/telegram.ts';
@@ -49,14 +50,14 @@ function setup(mode: 'ask' | 'on', html = HTML) {
       return page;
     },
   } as unknown as Browser;
-  const sent: { method: string; body: Record<string, any> }[] = [];
+  const sent: { method: string; body: Record<string, any>; id: number }[] = [];
   let updates: object[] = [];
   let id = 100;
   globalThis.fetch = (async (url: string, init: { body: string | FormData }) => {
     const method = String(url).split('/').pop()!;
     if (method === 'getUpdates') return Response.json({ ok: true, result: updates.splice(0) });
     const body = init.body instanceof FormData ? Object.fromEntries(init.body.entries()) : JSON.parse(init.body);
-    if (method !== 'answerCallbackQuery') sent.push({ method, body });
+    if (method !== 'answerCallbackQuery') sent.push({ method, body, id: id + 1 });
     return Response.json({ ok: true, result: { message_id: ++id } });
   }) as typeof fetch;
   const bot = new Telegram('t', '42');
@@ -64,25 +65,31 @@ function setup(mode: 'ask' | 'on', html = HTML) {
     cfg, store, key, submitted, sent, dir, browser,
     go: (b = browser) => autoApply(cfg, dir, store, bot, b),
     tap: async (data: string) => { updates = [{ update_id: ++id, callback_query: { id: 'q', data, message: { message_id: 1, chat: { id: 42 } } } }]; return bot.readUpdates(store, new Memory(dir)); },
+    /** A message without Telegram's "reply". */
+    say: async (text: string) => { updates = [{ update_id: ++id, message: { chat: { id: 42 }, text } }]; return bot.readUpdates(store, new Memory(dir), 0, undefined, { skills: new Skills(dir), open: () => [], settings: cfg.settings }); },
+    bot,
     reply: async (to: number, text: string, chat = 42) => { updates = [{ update_id: ++id, message: { chat: { id: chat }, text, reply_to_message: { message_id: to } } }]; return bot.readUpdates(store, new Memory(dir)); },
   };
 }
 
-test('ask mode: questions first, then a picture, and it submits only after your tap', async () => {
+test('ask mode: one question at a time, then a picture, and it submits only after your tap', async () => {
   const s = setup('ask');
   assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 1, shown: 0, manual: 0 });
-  assert.equal(s.sent.length, 2, 'asks the two things it cannot know');
-  assert.match(s.sent[0]!.body.text + s.sent[1]!.body.text, /code editor[\s\S]*platform team|platform team[\s\S]*code editor/);
+  assert.equal(s.sent.length, 1, 'only the first of two questions');
+  assert.match(s.sent[0]!.body.text, /Question 1 of 2 for Full Stack Engineer \| Good Co[\s\S]*(code editor|platform team)/);
 
   // Nothing changes while there is no answer, and it does not ask twice.
   await s.go();
-  assert.equal(s.sent.length, 2);
+  assert.equal(s.sent.length, 1);
 
-  const editor = s.sent.findIndex((m) => m.body.text.includes('code editor'));
-  assert.equal(await s.reply(101 + editor, 'Vim', 999), 0, 'a stranger cannot answer');
-  assert.equal(await s.reply(101 + editor, 'VS Code'), 1);
-  const yesNo = s.sent.find((m) => m.body.text.includes('platform team'))!;
-  assert.equal(await s.tap(yesNo.body.reply_markup.inline_keyboard[1][0].callback_data), 1);
+  for (let i = 0; i < 2; i++) {
+    const now = s.sent.filter((m) => m.method === 'sendMessage' && m.body.text.startsWith('❓')).at(-1)!;
+    if (now.body.text.includes('code editor')) {
+      assert.equal(await s.reply(now.id, 'Vim', 999), 0, 'a stranger cannot answer');
+      assert.equal(await s.reply(now.id, 'VS Code'), 1);
+    } else assert.equal(await s.tap(now.body.reply_markup.inline_keyboard[0].find((b: any) => b.text === 'No').callback_data), 1);
+  }
+  assert.match(s.sent.at(-1)!.body.text, /last question/);
 
   assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 0, shown: 1, manual: 0 });
   assert.equal(s.submitted.length, 0, 'nothing is sent before the tap');
@@ -109,17 +116,30 @@ test('ask mode: questions first, then a picture, and it submits only after your 
   assert.equal(s.store.examples()[0]!.status, 'interview');
 });
 
-test('on mode: hands over when a notice needs your agreement', async () => {
+test('on mode: a notice that needs your agreement is shown to you, unless you allowed plain notices', async () => {
   const s = setup('on');
   new Memory(s.dir).add('Which code editor do you use?', 'VS Code');
   new Memory(s.dir).add('Have you worked on a platform team?', 'No');
-  const r = await s.go();
-  assert.match(r.manual[0]!.why, /agree to/);
+  assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 0, shown: 1, manual: 0 });
   assert.equal(s.submitted.length, 0);
 
+  s.store.update(s.key, 'ready');
   s.cfg.settings.auto.agreeToPrivacyNotice = true;
   assert.equal((await s.go()).applied, 1);
   assert.equal(s.submitted.length, 1);
+});
+
+test('on mode: a doubtful job is filled in and shown, not sent and not handed back', async () => {
+  for (const change of [{ score: 62 }, { flags: ['Not clear if India is allowed'] }, { tap: true }]) {
+    const s = ready(HTML);
+    if (change.score) s.cfg.settings.auto.minScore = 95;
+    if (change.flags) s.store.save(s.key, { verdict: { ...verdict, flags: change.flags } });
+    if (change.tap) await s.tap(`ok:${s.key}`);
+    assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 0, shown: 1, manual: 0 }, JSON.stringify(change));
+    assert.equal(s.submitted.length, 0);
+    await s.tap(`go:${s.key}`);
+    assert.equal((await s.go()).applied, 1);
+  }
 });
 
 test('on mode: no confirmation means "check it", and it is never tried again', async () => {
@@ -133,29 +153,28 @@ test('on mode: no confirmation means "check it", and it is never tried again', a
   assert.equal(s.submitted.length, 1);
 });
 
-test('guardrails: each one holds a job back on its own', () => {
+test('guardrails: hard ones keep the form closed, doubts only stop it from being sent alone', () => {
   const { cfg, store, key } = setup('on');
   const row = store.find(key)!;
-  const why = (change: Partial<Row>, yes = false) => holdReason({ ...row, ...change }, cfg.settings, store, yes) ?? 'go';
-  assert.equal(why({}), 'go');
-  assert.match(why({ score: 60 }), /below 75/);
-  assert.match(why({ verdict: { ...verdict, ai: { verdict: 'weak', reason: 'needs Kafka' } } }), /needs Kafka/);
-  assert.match(why({ verdict: { ...verdict, flags: ['Not clear if India is allowed'] } }), /Not clear/);
-  assert.match(why({ verdict: { ...verdict, flags: ['Asks for 6+ years'] } }), /6\+ years/);
+  const why = (change: Partial<Row>) => holdReason({ ...row, ...change }, cfg.settings, store) ?? 'go';
+  const look = (change: Partial<Row>) => doubt({ ...row, ...change }, cfg.settings) ?? 'none';
+  assert.deepEqual([why({}), look({})], ['go', 'none']);
+  assert.match(look({ score: 60 }), /under 75/);
+  assert.match(look({ verdict: { ...verdict, ai: { verdict: 'weak', reason: 'needs Kafka' } } }), /needs Kafka/);
+  assert.match(look({ verdict: { ...verdict, flags: ['Asks for 6+ years'] } }), /6\+ years/);
   assert.match(why({ job: { ...job, applyUrl: 'https://himalayas.app/x' } }), /account/);
-  assert.match(why({ verdict: { ok: false, reasons: ['Blocked company'], flags: [] } }, true), /Blocked/);
+  assert.match(why({ verdict: { ok: false, reasons: ['Blocked company'], flags: [] } }), /Blocked/);
   store.add({ ...job, title: 'Other role', company: 'Good Co Pvt Ltd' }, verdict, fit, 'matched');
   store.update(store.list('matched')[0]!.key, 'applied');
-  assert.match(why({}, true), /recently/, 'even your tap does not apply twice to one company');
+  assert.match(why({}), /recently/, 'even your tap does not apply twice to one company');
   cfg.settings.auto.mode = 'off';
   assert.match(why({}), /off/);
 });
 
-test('the daily limit is respected', async () => {
-  const s = setup('on');
+test('past the daily limit it shows the form instead of sending it', async () => {
+  const s = ready(HTML);
   s.store.set(`applied:${new Date().toISOString().slice(0, 10)}`, '5');
-  assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 0, shown: 0, manual: 0 });
-  assert.equal(s.store.find(s.key)!.status, 'ready');
+  assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 0, shown: 1, manual: 0 });
 });
 
 test('a human check is never touched', async () => {
@@ -267,6 +286,111 @@ test('a page that fails to load is tried once more, then handed over', async () 
 test('only plain company form sites are submitted to', () => {
   for (const u of ['https://job-boards.greenhouse.io/x/jobs/1', 'https://jobs.lever.co/x/1/apply', 'https://jobs.ashbyhq.com/x']) assert.ok(isAutoSite(u), u);
   for (const u of ['https://jobs.lever.co.evil.com/', 'https://www.linkedin.com/jobs', 'nope']) assert.ok(!isAutoSite(u), u);
+});
+
+const FIELDS = `
+  <fieldset><legend class="star">Which of these have you done?</legend><div><input type="checkbox" id="m1"><label for="m1">Led a release</label></div><div><input type="checkbox" id="m2"><label for="m2">Mentored people</label></div><div><input type="checkbox" id="m3"><label for="m3">Written docs</label></div></fieldset>
+  <div><label class="star" for="uni">University country</label><select id="uni"><option value="">Select</option>${Array.from({ length: 60 }, (_, i) => `<option>Land ${i}</option>`).join('')}<option>India</option><option>Indonesia</option></select></div>
+  <div><label class="star" for="why">Why do you want this job?</label><textarea id="why"></textarea></div>
+  <div><input type="checkbox" id="trip" required><label for="trip">I can travel once a year</label></div>
+  <div><label class="star" for="sex">Gender</label><select id="sex"><option value="">Select</option><option>Man</option><option>Woman</option><option>Prefer not to say</option></select></div>`;
+
+test('every kind of question can be answered on Telegram: several choices, long lists, own words, yes or no, personal', async () => {
+  const s = ready(HTML.replace('<button type="submit"', `${FIELDS}<button type="submit"`));
+  assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 1, shown: 0, manual: 0 });
+  const last = () => s.sent.at(-1)!;
+  const tapOn = (re: RegExp, m = last()) => s.tap(m.body.reply_markup.inline_keyboard.flat().find((b: any) => re.test(b.text)).callback_data);
+  const all = JSON.stringify(s.sent.map((m) => m.body.text));
+  assert.match(all, /Question 1 of 5/);
+
+  assert.match(last().body.text, /Which of these have you done/);
+  await tapOn(/Led a release/);
+  await tapOn(/Written docs/);
+  await tapOn(/Led a release/);
+  assert.deepEqual(last().body.reply_markup.inline_keyboard.flat().slice(0, 3).map((b: any) => b.text.slice(0, 1)), ['⬜', '⬜', '✅']);
+  await tapOn(/Done/);
+
+  assert.match(last().body.text, /University country[\s\S]*62 choices/);
+  assert.equal(await s.say('ind'), 0);
+  assert.deepEqual(last().body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['India', 'Indonesia']);
+  await tapOn(/^India$/);
+
+  assert.match(last().body.text, /Why do you want this job/);
+  assert.equal(await s.say('I like building tools people use every day.'), 0, 'typed without "reply", so it checks first');
+  assert.match(last().body.text, /Is this your answer/);
+  await tapOn(/Yes/);
+
+  assert.match(last().body.text, /travel once a year/);
+  await tapOn(/^Yes/);
+  assert.match(last().body.text, /Gender[\s\S]*personal question/);
+  await tapOn(/Prefer not/);
+  assert.match(last().body.text, /last question/);
+
+  s.cfg.settings.auto.mode = 'ask';
+  assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 0, shown: 1, manual: 0 });
+  const saved = new Memory(s.dir).saved;
+  assert.equal(saved['which of these have you done'], 'Written docs');
+  assert.equal(saved['why do you want this job'], undefined, 'a long answer belongs to one company');
+});
+
+test('later, skip and change', async () => {
+  const s = setup('ask');
+  await s.go();
+  const first = s.sent.at(-1)!;
+  const code = (m: typeof first, re: RegExp) => m.body.reply_markup.inline_keyboard.flat().find((b: any) => re.test(b.text)).callback_data;
+  await s.tap(code(first, /Later/));
+  const second = s.sent.at(-1)!;
+  assert.notEqual(second.body.text, first.body.text);
+  assert.match(second.body.text, /^❓/);
+
+  await s.reply(second.id, second.body.reply_markup.inline_keyboard.length > 1 && /platform/.test(second.body.text) ? 'yes' : 'Emacs');
+  const changed = s.sent.findLast((m) => m.method === 'editMessageText')!;
+  await s.tap(code(changed, /Change/));
+  assert.equal(s.store.openQuestions().length, 2);
+  assert.equal(s.sent.at(-1)!.body.text, second.body.text, 'asks the same one again first');
+
+  await s.tap(code(s.sent.at(-1)!, /Skip this job/));
+  assert.equal(s.store.find(s.key)!.status, 'skipped');
+  assert.equal(s.store.openQuestions().length, 0);
+});
+
+test('one answer serves every job that asks the same', async () => {
+  const s = setup('ask');
+  s.store.add({ ...job, company: 'Second Co' }, verdict, fit, 'matched');
+  s.store.update(s.store.list('matched')[0]!.key, 'ready', RESUME);
+  assert.equal((await s.go()).waiting, 2);
+  for (let i = 0; i < 2; i++) {
+    const m = s.sent.at(-1)!;
+    await s.reply(m.id, /platform/.test(m.body.text) ? 'No' : 'Vim');
+  }
+  assert.equal(s.store.openQuestions().length, 0, 'the second job got the same answers');
+  assert.equal((await s.go()).shown, 2);
+});
+
+test('you choose who presses Submit, on Telegram', async () => {
+  const s = setup('ask');
+  await s.say('/auto');
+  assert.match(s.sent.at(-1)!.body.text, /Now: 👀 You/);
+  assert.equal(withMode(s.cfg, s.store.get('auto_mode')).settings.auto.mode, 'ask');
+  await s.tap('m:on');
+  const { auto } = withMode(s.cfg, s.store.get('auto_mode')).settings;
+  assert.deepEqual([auto.mode, auto.agreeToPrivacyNotice], ['on', true]);
+  await s.say('/search');
+  assert.equal(s.store.get('run_now'), '1');
+});
+
+test('a dropped connection to Telegram is tried again', async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    if (++calls < 3) throw new TypeError('fetch failed');
+    return Response.json({ ok: true, result: { message_id: 1 } });
+  }) as typeof fetch;
+  await new Telegram('t', '42', 1).send('hi');
+  assert.equal(calls, 3);
+  globalThis.fetch = (async () => { calls++; return Response.json({ ok: false, error_code: 400, description: 'Bad Request' }); }) as typeof fetch;
+  calls = 0;
+  await assert.rejects(new Telegram('t', '42', 1).send('hi'), /Bad Request/);
+  assert.equal(calls, 1, 'a real mistake is not repeated');
 });
 
 function pick(r: { applied: number; waiting: number; shown: number; manual: unknown[] }) {

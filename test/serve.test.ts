@@ -17,25 +17,44 @@ test('the schedule follows Indian time', () => {
   assert.equal(at('2026-12-26T19:00:00Z'), '2026-12-26 20:10'); // 00:30 next day
 });
 
-test('searches once per slot, reacts to taps, and survives errors', async () => {
+function serving(clock: string[], taps: (number | string)[], run: () => void, before: Record<string, string> = {}) {
   const store = new Store(':memory:');
+  for (const [k, v] of Object.entries(before)) store.set(k, v);
   const log: string[] = [];
-  const clock = ['2026-12-26T03:41:00Z', '2026-12-26T03:42:00Z', '2026-12-26T03:43:00Z', '2026-12-26T08:41:00Z'];
   let i = 0;
-  const taps = [1, 'conflict', 0, 0];
-  await serve({
-    store, times: TIMES, timeZone: 'Asia/Kolkata', now: () => new Date(clock[i]!), stopped: () => i >= clock.length,
+  return serve({
+    store, times: TIMES, timeZone: 'Asia/Kolkata', now: () => new Date(clock[Math.min(i, clock.length - 1)]!), stopped: () => i >= clock.length,
     listen: async () => {
-      const t = taps[i++];
+      const t = taps[i++] ?? 0;
       if (typeof t === 'string') throw new Error(t);
-      return t!;
+      return t;
     },
     act: async () => { log.push('act'); },
-    run: async () => { log.push('run'); throw new Error('network'); },
+    run: async () => { log.push('run'); run(); },
     report: async (t) => { log.push(t); },
     sleep: async (ms) => { log.push(`sleep ${ms}`); },
-  });
-  assert.deepEqual(log, ['run', '⚠️ The job search failed: network', 'act', 'sleep 60000', 'run', '⚠️ The job search failed: network']);
+  }).then(() => log);
+}
+
+test('searches once per slot and reacts to taps', async () => {
+  const log = await serving(['2026-12-26T03:41:00Z', '2026-12-26T03:42:00Z', '2026-12-26T03:43:00Z', '2026-12-26T08:41:00Z'], [1, 'conflict', 0, 0], () => {});
+  assert.deepEqual(log, ['run', 'act', 'act', 'sleep 60000', 'run', 'act']);
+});
+
+test('a failed search is tried again after ten minutes, and reported only after three failures', async () => {
+  const clock = ['2026-12-27T03:40:00Z', '2026-12-27T03:45:00Z', '2026-12-27T03:51:00Z', '2026-12-27T04:02:00Z', '2026-12-27T04:30:00Z'];
+  let n = 0;
+  const recovers = await serving(clock, [], () => { if (++n === 1) throw new Error('Telegram getUpdates failed: TypeError'); });
+  assert.deepEqual(recovers, ['run', 'act', 'run', 'act']);
+  const log = await serving(clock, [], () => { throw new Error('down'); });
+  assert.deepEqual(log.filter((l) => l !== 'act'), ['run', 'run', 'run', '⚠️ The job search failed 3 times: down. I will try again at the next search time, or send /search.']);
+});
+
+test('a search that an older version lost is made up for, but a crash cannot loop', async () => {
+  const lost = { last_slot: '2026-12-27 09:10' };
+  assert.deepEqual(await serving(['2026-12-27T05:00:00Z'], [], () => {}, lost), ['run', 'act']);
+  assert.deepEqual(await serving(['2026-12-27T05:00:00Z'], [], () => {}, { ...lost, search_tries: '3', retry_at: '' }), []);
+  assert.deepEqual(await serving(['2026-12-27T05:00:00Z'], [], () => {}, { ...lost, last_done: lost.last_slot }), []);
 });
 
 test('moving to a server keeps your files, answers and history, and never overwrites what it learned', () => {

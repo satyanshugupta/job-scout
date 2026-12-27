@@ -1,7 +1,7 @@
 /** Applies on company forms. Every guardrail must pass, and one failure hands the job to you. */
 import { existsSync } from 'node:fs';
 import type { Browser } from 'playwright';
-import { loadAnswers, Memory, normalise, type Context } from './answers.ts';
+import { isPersonal, loadAnswers, Memory, normalise, type Context } from './answers.ts';
 import { draftAnswer, sameQuestion } from './assist.ts';
 import type { Config } from './config.ts';
 import { emptyReport, fillPage } from './form.ts';
@@ -16,20 +16,26 @@ const HOLD = /fully remote|office or hybrid|Not clear if|location restriction|As
 const today = () => new Date().toISOString().slice(0, 10);
 export const appliedToday = (store: Store) => Number(store.get(`applied:${today()}`) ?? 0);
 
-/** Why this job must not be applied to automatically, or undefined when it may be. */
-export function holdReason(row: Row, s: Settings, store: Store, approved = false, now = Date.now()): string | undefined {
+/** Why this form must not even be opened, or undefined when it may be. Your tap does not change these. */
+export function holdReason(row: Row, s: Settings, store: Store, now = Date.now()): string | undefined {
   if (s.auto.mode === 'off') return 'Automatic applying is off';
   if (!canAutoApply(row.job)) return 'This site needs an account or does not allow bots';
   if (!row.verdict.ok) return row.verdict.reasons[0] ?? 'Failed a hard rule';
   const recent = (['applied', 'check', 'interview', 'declined', 'noreply'] as const)
     .flatMap((st) => store.list(st))
     .find((r) => r.key !== row.key && companyKey(r.job.company) === companyKey(row.job.company) && now - Date.parse(r.changedAt ?? '') < s.auto.companyGapDays * 86_400_000);
-  if (recent) return `You applied to ${row.job.company} recently`;
-  if (approved) return undefined; // you looked at it and said yes
-  if (row.score < s.auto.minScore) return `Score ${row.score} is below ${s.auto.minScore}`;
+  return recent && `You applied to ${row.job.company} recently`;
+}
+
+/** Why a person should look before this is sent. The form is still filled in, and shown to you. */
+export function doubt(row: Row, s: Settings): string | undefined {
+  if (row.score < s.auto.minScore) return `The score is ${row.score}, under ${s.auto.minScore}`;
   if (row.verdict.ai && row.verdict.ai.verdict !== 'good') return `AI check: ${row.verdict.ai.reason}`;
   return row.verdict.flags.find((f) => HOLD.test(f));
 }
+
+/** Forms opened for new matches in one search. The rest come in the next one. */
+const MOST_FORMS = 12;
 
 export interface AutoResult { applied: number; waiting: number; shown: number; manual: { row: Row; why: string }[] }
 
@@ -47,11 +53,11 @@ function stopped(store: Store, row: Row, again: boolean): void {
 }
 
 /** `quick` handles only what you just answered or approved, not new matches. */
-export async function autoApply(cfg: Config, dir: string, store: Store, bot: Telegram, browser: Browser, quick = false, ask?: AskJson): Promise<AutoResult> {
+export async function autoApply(cfg: Config, dir: string, store: Store, bot: Telegram, browser: Browser, quick = false, ask?: AskJson, between?: () => Promise<unknown>): Promise<AutoResult> {
   const out: AutoResult = { applied: 0, waiting: 0, shown: 0, manual: [] };
   const { auto } = cfg.settings;
   const answers = loadAnswers(dir);
-  const memory = new Memory(dir);
+  let memory = new Memory(dir);
 
   const mine = (s: 'approved' | 'wanted') => store.list(s).filter((r) => canAutoApply(r.job));
   const queue = [
@@ -59,10 +65,18 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
     ...[...mine('wanted'), ...store.list('waiting').filter((r) => !store.hasOpenQuestion(r.key)), ...(quick ? [] : store.list('ready'))].map((row) => ({ row, yes: false })),
   ];
 
+  let opened = 0;
   for (const { row, yes } of queue) {
-    const manual = (why: string) => out.manual.push({ row, why });
-    // A job you liked skips the soft checks, but you still see the filled form first.
-    const hold = holdReason(row, cfg.settings, store, yes || row.status === 'wanted' || row.vote === 1);
+    if (opened && between) {
+      await between().catch((e: Error) => console.error(e.message)); // your taps are not left waiting for the whole search
+      memory = new Memory(dir);
+    }
+    if (store.find(row.key)?.status !== row.status) continue; // you just changed it
+    const manual = (why: string) => {
+      console.log(`  For you: ${row.job.title} | ${row.job.company}: ${why}`);
+      out.manual.push({ row, why });
+    };
+    const hold = holdReason(row, cfg.settings, store);
     if (hold) {
       manual(hold);
       continue;
@@ -75,18 +89,17 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
       manual(`${siteOf(row)} keeps asking for a person, so I made only the resume`);
       continue;
     }
-    if (appliedToday(store) + out.shown >= auto.dailyMax) { // stays in the queue for tomorrow
-      if (yes && !store.get(`full:${today()}`)) {
-        await bot.send(`I reached the limit of ${auto.dailyMax} applications a day. The rest you approved go out tomorrow.`);
-        store.set(`full:${today()}`, '1');
-      }
-      continue;
-    }
+    if (row.status === 'ready' && opened >= MOST_FORMS) continue; // stays in the queue for the next search
+    opened++;
+    // A job you asked for by tapping is always shown to you first, whatever the mode.
+    if (row.status === 'wanted') store.set(`show:${row.key}`, '1');
+    const look = doubt(row, cfg.settings);
+    const alone = () => auto.mode === 'on' && !look && !store.get(`show:${row.key}`) && appliedToday(store) < auto.dailyMax;
 
     const c: Context = {
       profile: cfg.profile, answers, job: row.job,
       learned: { ...memory.saved, ...Object.fromEntries(store.answersFor(row.key).map((a) => [normalise(a.label), a.answer])) },
-      agree: yes || (auto.mode === 'on' && auto.agreeToPrivacyNotice),
+      agree: yes || (alone() && auto.agreeToPrivacyNotice && 'notices'),
     };
 
     /** One try on a fresh page. Returns true if nothing was sent and it is worth another try. */
@@ -113,7 +126,7 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
         const nobody = async () => undefined;
         const first = await fillPage(page, c, row.resume!, nobody);
         for (const q of ask ? first.unknown : []) {
-          if (!q.reusable) continue;
+          if (!q.reusable || q.kind === 'checkbox' || isPersonal(q.label)) continue;
           const known = await sameQuestion(q.label, memory.saved, ask!).catch(() => undefined);
           if (known === undefined || (q.options && !known.split('\n').every((v) => q.options!.includes(v)))) continue;
           c.learned[normalise(q.label)] = known;
@@ -130,21 +143,19 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
           manual(`Only you can fill in: ${report.blocked.slice(0, 3).join('; ')}`);
         } else if (report.unknown.length) {
           for (const q of report.unknown) {
-            const id = store.ask(row.key, q.label, q.options, q.reusable && q.kind !== 'checkboxes');
+            const id = store.ask(row.key, q.label, q.options, q.reusable, q.kind === 'checkboxes', q.why);
             if (id === undefined) continue;
             const draft = ask && q.kind === 'textarea' ? await draftAnswer(q.label, row.job, cfg.profile, ask).catch(() => undefined) : undefined;
             if (draft) store.set(`draft:${id}`, draft);
-            store.asked(id, await bot.ask(row, id, { ...q, draft }));
           }
           store.update(row.key, 'waiting');
           out.waiting++;
+          await bot.askNext(store, memory);
         } else if (await humanCheck(page)) {
           stopped(store, row, true);
           manual('The site asks you to prove you are human');
-        } else if (report.consents.length && auto.mode === 'on' && !yes) {
-          manual(`You must agree to: ${report.consents[0]}`);
-        } else if (auto.mode === 'ask' && !yes) {
-          await bot.showForm(row, cfg.settings, await picture(), report);
+        } else if (!yes && (!alone() || report.consents.length)) {
+          await bot.showForm(row, cfg.settings, await picture(), report, look);
           store.update(row.key, 'sent');
           out.shown++;
         } else {

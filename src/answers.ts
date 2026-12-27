@@ -68,14 +68,19 @@ export interface Context {
   answers: Answers;
   job: Job;
   learned: Record<string, string>;
-  /** You agreed to this form's notices, by tapping ✅ on its picture or in settings.json. */
-  agree?: boolean;
+  /** true: you saw this form and tapped ✅. 'notices': tick only plain privacy and "my answers are true" boxes. */
+  agree?: boolean | 'notices';
   now?: Date;
 }
 
 const SECRET = /password|passcode|\botp\b|one[\s-]time|verification code|captcha|aadhaa?r|\bpan\b|passport|social security|\bssn\b|national id|\bbank|account number|card number|\bcvv\b|\bdob\b|\bbirth/i;
 const PERSONAL = /\bgender|\bsex\b|\brace\b|ethnic|hispanic|latin[oax]\b|veteran|disabilit|pronoun|religio|\bcaste|sexual|orientation|marital|\bage\b|\bmedical|\bhealth condition/i;
 const CONSENT = /\bi (?:agree|consent|accept|certify|confirm|acknowledge|understand|declare)|terms (?:of|and|&)|privacy (?:policy|notice)|\bgdpr\b|your (?:understanding and )?agreement|personal data/i;
+
+const NOTICE = /privacy|\bgdpr\b|personal data|data protection|(?:true|accurate|correct|truthful)/i;
+const HEAVY = /arbitrat|non-?compete|background check|drug|terms (?:of|and|&)|waive|marketing|newsletter|sms|text message/i;
+
+export const isPersonal = (label: string) => PERSONAL.test(label);
 
 export const normalise = (label: string) => label.toLowerCase().replace(/[^a-z0-9+#]+/g, ' ').trim();
 
@@ -141,21 +146,28 @@ export function decide(f: Field, c: Context): Decision {
   const l = f.label;
   const { profile: p, answers: a } = c;
   if (SECRET.test(l)) return { do: 'leave', why: 'Private detail' };
-  if (PERSONAL.test(l)) return { do: 'leave', why: 'Personal question, your choice' };
+  const saved = c.learned[normalise(l)];
+  if (PERSONAL.test(l)) {
+    if (!f.required) return { do: 'leave', why: 'Personal question, your choice' };
+    return saved === undefined ? ask('A personal question the form insists on. Pick "prefer not to say" if it is there and you like that better.') : text(f, saved, `Your saved answer "${saved}" is not one of the choices`);
+  }
   if (CONSENT.test(l)) {
-    if (c.agree && f.required && f.kind === 'checkbox') return fill('agree');
-    if (c.agree && f.required && f.options) return pick(f.options, (o) => /^\s*(yes\b|i (agree|consent|accept|acknowledge)|agree|accept)/i.test(o), 'Read it and agree yourself');
+    const agree = c.agree === true || (c.agree === 'notices' && NOTICE.test(l) && !HEAVY.test(l));
+    if (agree && f.required && f.kind === 'checkbox') return fill('agree');
+    if (agree && f.required && f.options) return pick(f.options, (o) => /^\s*(yes\b|i (agree|consent|accept|acknowledge)|agree|accept)/i.test(o), 'Read it and agree yourself');
     return { do: 'leave', why: 'Read it and agree yourself', consent: f.kind === 'checkbox' || !!f.options };
   }
-  if (f.kind === 'checkbox') return { do: 'leave', why: 'Tick it yourself if it applies' };
+  if (f.kind === 'checkbox') {
+    if (f.required && saved === undefined) return ask('The form wants this box ticked. Say yes only if it is true.');
+    return f.required && /^y/i.test(saved!) ? fill('yes') : { do: 'leave', why: 'Tick it yourself if it applies' };
+  }
 
   if (f.kind === 'file') {
     if (/auto-?\s?fill|parse|import/i.test(l)) return { do: 'leave', why: 'Autofill tool, not the resume box' };
     return /resume|curriculum|\bcv\b/i.test(l) ? fill('resume') : { do: 'leave', why: 'Not the resume' };
   }
 
-  const saved = c.learned[normalise(l)];
-  if (saved !== undefined) return text(f, saved, `Your saved answer "${saved}" is not one of the choices`);
+  if (saved !== undefined && f.kind !== 'checkboxes') return text(f, saved, `Your saved answer "${saved}" is not one of the choices`);
 
   if (f.kind === 'checkboxes') {
     const told = c.learned[normalise(l)]?.split('\n').filter((v) => f.options?.includes(v));
@@ -245,9 +257,15 @@ export function loadAnswers(dir: string, now = new Date()): Answers {
   return a as Answers;
 }
 
-/** Long answers are about one company, and work rights or pay depend on the job, so those are asked every time. */
+const NAMED = /\b(India|US|U\.S\.|USA|United States|UK|United Kingdom|Canada|EU|European Union|Europe|Australia|Germany|Singapore|Ireland|Netherlands)\b/;
+
+/**
+ * Long answers are about one company, and pay depends on the job, so those are asked every time.
+ * Work rights are remembered only when the question itself names the country.
+ */
 export const isReusable = (f: Field) =>
-  f.kind !== 'textarea' && !/sponsor|visa|authori[sz]ed|legally|right to work|eligible to work|salary|\bctc\b|compensation|\bpay\b/i.test(f.label);
+  f.kind !== 'textarea' && !/salary|\bctc\b|compensation|\bpay\b/i.test(f.label) &&
+  (!/sponsor|visa|authori[sz]ed|legally|right to work|eligible to work/i.test(f.label) || NAMED.test(f.label));
 
 /** Short answers you typed before, reused when the same question comes up. */
 export class Memory {
@@ -259,6 +277,13 @@ export class Memory {
   }
   add(label: string, value: string): void {
     this.saved[normalise(label)] = value;
+    this.#write();
+  }
+  forget(label: string): void {
+    delete this.saved[normalise(label)];
+    this.#write();
+  }
+  #write(): void {
     writeFileSync(this.#path, `${JSON.stringify(this.saved, null, 2)}\n`, { mode: 0o600 });
   }
 }

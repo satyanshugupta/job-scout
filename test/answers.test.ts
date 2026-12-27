@@ -78,8 +78,9 @@ test('country questions are answered only when the country is named', () => {
   assert.equal(q('Are you willing to relocate?', { kind: 'radio', options }), 'ask');
 });
 
-test('private, personal and legal questions are never answered or asked in the terminal', () => {
-  for (const l of ['Password', 'PAN number', 'Aadhaar', 'Date of birth', 'Gender', 'Do you have a disability?', 'I agree to the terms']) assert.equal(q(l), 'leave', l);
+test('secrets and legal consent are never asked for, personal questions only when required', () => {
+  for (const l of ['Password', 'PAN number', 'Aadhaar', 'Date of birth', 'I agree to the terms']) assert.equal(q(l), 'leave', l);
+  for (const l of ['Gender', 'Do you have a disability?']) assert.deepEqual([q(l), q(l, { required: false })], ['ask', 'leave'], l);
 });
 
 test('saved answers are reused, unknown questions are asked', () => {
@@ -90,10 +91,27 @@ test('saved answers are reused, unknown questions are asked', () => {
 test('answers about work rights, pay or one company are not remembered', () => {
   const f = (label: string, kind: Field['kind'] = 'text') => isReusable({ kind, label, required: true });
   assert.ok(f('Which editor do you use?'));
+  assert.ok(f('Do you need a visa to work in Germany?'), 'the country is named, so the answer stays true');
   assert.ok(!f('Do you require sponsorship?') && !f('Expected salary') && !f('Why us?', 'textarea'));
 });
 
 test('job boards that restrict bots are left alone', () => {
   for (const u of ['https://www.linkedin.com/jobs/1', 'https://in.indeed.com/x', 'https://www.naukri.com/', 'https://himalayas.app/x', 'about:blank']) assert.ok(isHandsOff(u), u);
   for (const u of ['https://jobs.lever.co/x', 'https://notlinkedin.com/']) assert.ok(!isHandsOff(u), u);
+});
+
+test('several saved choices are all ticked, and a box is ticked only after a yes', () => {
+  const learned = { 'which of these fit you': 'A\nC', 'i live near the office': 'No', 'i can travel': 'Yes' };
+  const d = (kind: Field['kind'], label: string, options?: string[]) => decide({ kind, label, options, required: true }, { ...c, learned });
+  assert.deepEqual(d('checkboxes', 'Which of these fit you?', ['A', 'B', 'C']), { do: 'tick', values: ['A', 'C'] });
+  assert.equal(d('checkbox', 'I live near the office').do, 'leave');
+  assert.equal(d('checkbox', 'I can travel').do, 'fill');
+  assert.equal(d('checkbox', 'I have a car').do, 'ask');
+});
+
+test('"by myself" ticks plain notices only', () => {
+  const d = (label: string) => decide({ kind: 'checkbox', label, required: true }, { ...c, agree: 'notices' }).do;
+  assert.equal(d('I agree to the Privacy Policy'), 'fill');
+  assert.equal(d('I certify that my answers are true and accurate'), 'fill');
+  for (const l of ['I agree to the terms and conditions', 'I accept binding arbitration and the privacy policy', 'I consent to a background check']) assert.equal(d(l), 'leave', l);
 });

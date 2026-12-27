@@ -1,11 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
-import type { Memory } from './answers.ts';
 import type { Report } from './form.ts';
 import { formatLpa, toLpa } from './salary.ts';
-import { yearsAsText } from './answers.ts';
+import { normalise, yearsAsText, type Memory } from './answers.ts';
 import type { Skills } from './skills.ts';
-import type { Row, Status, Store } from './store.ts';
+import type { Question, Row, Status, Store } from './store.ts';
 import { escapeHtml as e } from './text.ts';
 import { canAutoApply } from './submit.ts';
 import { TECH_NAMES } from './tech.ts';
@@ -35,6 +34,28 @@ const button = (text: string, verb: string, key: string) => ({ text, callback_da
 const results = (key: string) => [[button('📞 Interview', 'iv', key), button('👎 Rejected', 'rj', key), button('🤷 No reply', 'nr', key)]];
 
 const HOW_LONG: [string, string][] = [['3 months', '3'], ['6 months', '6'], ['1 year', '12'], ['2 years', '24'], ['3 years', '36'], ['4+ years', '48'], ['Only learning it', 'l'], ['Never used it', '0']];
+/** Longer lists are answered by typing. */
+const MOST_BUTTONS = 30;
+
+const COMMANDS = {
+  search: 'Look for jobs now',
+  questions: 'Show the question I am waiting for',
+  auto: 'Choose who presses Submit',
+  help: 'What I can do',
+};
+
+export interface Learn { skills: Skills; open: (about: string) => string[]; settings?: Settings }
+
+/** Finds your words in a list. Only a number or the exact words count as sure. */
+export function matchOption(options: string[], reply: string): { sure: boolean; hits: string[] } {
+  const n = normalise(reply);
+  const exact = options.find((o) => o === reply || (n && normalise(o) === n));
+  if (exact) return { sure: true, hits: [exact] };
+  const picked = /^\d+$/.test(reply) ? options[Number(reply) - 1] : undefined;
+  if (picked) return { sure: true, hits: [picked] };
+  return { sure: false, hits: n.length < 2 ? [] : options.filter((o) => normalise(o).startsWith(n) || ` ${normalise(o)} `.includes(` ${n} `)) };
+}
+
 const pairs = <T>(xs: T[]) => xs.reduce<T[][]>((rows, x, i) => (i % 2 ? rows.at(-1)!.push(x) : rows.push([x]), rows), []);
 /** `about` is the job the skills came from, or "-". */
 const skillButtons = (names: string[], about: string) => pairs(names.slice(0, 12).map((n) => ({ text: n, callback_data: `s1:${n}:${about}` })));
@@ -58,24 +79,42 @@ export class Telegram {
   #base: string;
   #chat: string;
 
-  constructor(token: string, chat: string) {
+  #pause: number;
+
+  constructor(token: string, chat: string, pause = 2000) {
+    this.#pause = pause;
     this.#base = `https://api.telegram.org/bot${token}`;
     this.#chat = chat;
   }
 
+  /** A dropped connection is common on long waits, so it tries again before it gives up. */
   async #call<T>(method: string, body: object | FormData, timeout = 60_000): Promise<T> {
     const form = body instanceof FormData;
-    const res = await fetch(`${this.#base}/${method}`, {
-      method: 'POST',
-      headers: form ? undefined : { 'content-type': 'application/json' },
-      body: form ? body : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeout),
-    }).catch((err: Error) => {
-      throw new Error(`Telegram ${method} failed: ${err.name}`); // never echo the URL, it holds the token
-    });
-    const data = (await res.json()) as { ok: boolean; result: T; description?: string };
-    if (!data.ok) throw new Error(`Telegram ${method} failed: ${data.description}`);
-    return data.result;
+    for (let tries = 1; ; tries++) {
+      let why: string;
+      let wait = this.#pause * tries;
+      let again = tries < 4;
+      try {
+        const res = await fetch(`${this.#base}/${method}`, {
+          method: 'POST',
+          headers: form ? undefined : { 'content-type': 'application/json' },
+          body: form ? body : JSON.stringify(body),
+          signal: AbortSignal.timeout(timeout),
+        });
+        const data = (await res.json().catch(() => ({ ok: false, error_code: res.status }))) as { ok: boolean; result: T; description?: string; error_code?: number; parameters?: { retry_after?: number } };
+        if (data.ok) return data.result;
+        why = data.description ?? `HTTP ${data.error_code}`;
+        const slow = data.parameters?.retry_after;
+        if (slow) wait = Math.min(slow, 60) * 1000;
+        again &&= !!slow || (data.error_code ?? 0) >= 500;
+      } catch (e) {
+        why = (e as Error).name; // never echo the URL, it holds the token
+        // After a timeout the message may have arrived, and a second copy would only confuse you.
+        if (why === 'TimeoutError' && method !== 'getUpdates') again = false;
+      }
+      if (!again) throw new Error(`Telegram ${method} failed: ${why}`);
+      await new Promise((done) => setTimeout(done, wait));
+    }
   }
 
   botName = async () => (await this.#call<{ username: string }>('getMe', {})).username;
@@ -107,12 +146,12 @@ export class Telegram {
   }
 
   /** Shows a filled form. Only your ✅ here lets it be submitted. */
-  async showForm(row: Row, s: Settings, picture: Buffer, report: Report): Promise<void> {
+  async showForm(row: Row, s: Settings, picture: Buffer, report: Report, doubt?: string): Promise<void> {
     const agree = report.consents.length ? `\n\n✅ also means you agree to: ${e(report.consents.join('; ').slice(0, 200))}` : '';
     const form = new FormData();
     form.set('chat_id', this.#chat);
     form.set('parse_mode', 'HTML');
-    form.set('caption', `<b>Ready to apply</b>\n${jobCaption(row, s).slice(0, 750)}${agree}`);
+    form.set('caption', `<b>Ready to apply</b>\n${jobCaption(row, s).slice(0, 700).replace(/&[^;\s]*$/, '')}${doubt ? `\n\n🔎 Look at this first: ${e(doubt.slice(0, 100))}` : ''}${agree}`);
     form.set('reply_markup', JSON.stringify({
       inline_keyboard: [[{ text: 'Open job', url: row.job.applyUrl }], [button('✅ Submit it', 'go', row.key), button('❌ Skip', 'no', row.key)]],
     }));
@@ -189,76 +228,231 @@ export class Telegram {
     reply_markup: { inline_keyboard: results(row.key) },
   });
 
-  /** Asks you a question from a form. Returns the message ID, so your reply can be matched to it. */
-  async ask(row: Row, id: number, q: { label: string; options?: string[]; kind?: string; why: string; draft?: string }): Promise<number> {
-    const many = q.kind === 'checkboxes';
-    const list = q.options?.map((o, i) => `${i + 1}. ${o}`).join('\n');
-    const how = q.draft ? `My draft:\n${q.draft}\n\nTap to use it, or reply to this message with your own words.` : many ? 'Reply to this message with the numbers, such as 1, 3.' : q.options ? 'Tap one, or reply to this message with the number.' : 'Reply to this message with your answer.';
-    const buttons = q.options && !many && q.options.length <= 8;
-    const sent = await this.#call<{ message_id: number }>('sendMessage', {
-      chat_id: this.#chat,
-      text: `❓ ${row.job.company} asks:\n${q.label.slice(0, 700)}\n${list ? `\n${list.slice(0, 2000)}\n` : ''}\n${how}`,
-      reply_markup: buttons
-        ? { inline_keyboard: q.options!.map((o, i) => [{ text: o.slice(0, 60), callback_data: `q:${id}:${i}` }]) }
-        : q.draft ? { inline_keyboard: [[button('✅ Use this draft', 'dr', String(id))]] }
-        : { force_reply: true, input_field_placeholder: 'Your answer' },
-    });
-    return sent.message_id;
+  /** The buttons and text for one question. Short lists become buttons, long ones are searched by what you type. */
+  #question(q: Question, row: Row, store: Store): { text: string; keyboard: object[][] } {
+    const { all, done } = store.progress(row.key);
+    const draft = store.get(`draft:${q.id}`);
+    const o = q.options ?? [];
+    const short = o.every((x) => x.length <= 38);
+    const list = o.length && o.length <= MOST_BUTTONS && !short ? `\n${o.map((x, i) => `${i + 1}. ${x}`).join('\n').slice(0, 2200)}\n` : '';
+    const how = q.many && o.length <= MOST_BUTTONS ? 'Tap every one that is right, then tap Done.'
+      : o.length > MOST_BUTTONS ? `The list has ${o.length} choices. Reply with ${q.many ? 'yours, separated by commas' : 'yours'}, for example: ${o[0]}`
+        : o.length ? 'Tap your answer.'
+          : draft ? `My draft:\n${draft}\n\nTap to use it, or reply with your own words.` : 'Reply to this message with your answer.';
+    const ticked = new Set(this.#ticks(store, q.id));
+    const face = (x: string, i: number) => `${q.many ? (ticked.has(i) ? '✅ ' : '⬜ ') : ''}${short ? x : `${i + 1}. ${x.slice(0, 32)}…`}`;
+    const choices = o.length && o.length <= MOST_BUTTONS ? o.map((x, i) => ({ text: face(x, i), callback_data: `${q.many ? 't' : 'q'}:${q.id}:${i}` })) : [];
+    const id = String(q.id);
+    return {
+      text: `❓ Question ${done + 1} of ${all} for ${row.job.title.slice(0, 80)} | ${row.job.company.slice(0, 60)}\n\n${q.label.slice(0, 900)}\n${list}${q.why && !/^(New question|Choose all that apply)$/.test(q.why) ? `\nNote: ${q.why.slice(0, 300)}\n` : ''}\n${how}`,
+      keyboard: [
+        ...(o.every((x) => x.length <= 14) ? pairs(choices) : choices.map((c) => [c])),
+        ...(q.many && choices.length ? [[button('👍 Done', 'td', id)]] : []),
+        ...(draft ? [[button('✅ Use this draft', 'dr', id)]] : []),
+        [button('⏭ Later', 'ql', id), button('❌ Skip this job', 'qs', id)],
+      ],
+    };
   }
 
-  /** Reads your taps and replies since the last run. Anything from another chat is ignored. */
-  async readUpdates(store: Store, memory: Memory, wait = 0, received = () => {}, learn?: { skills: Skills; open: (about: string) => string[] }): Promise<number> {
+  #ticks = (store: Store, id: number) => JSON.parse(store.get(`ticks:${id}`) ?? '[]') as number[];
+
+  /**
+   * Asks the next open question, one at a time, so a plain reply can only mean one thing.
+   * `again` repeats the current one. `not` is a question you just put off.
+   */
+  async askNext(store: Store, memory: Memory, again = false, not?: number): Promise<boolean> {
+    const open = store.openQuestions().filter((q) => {
+      // You may have answered the same question for another job in the meantime.
+      const known = q.reusable ? memory.saved[normalise(q.label)] : undefined;
+      if (known === undefined || (q.options && !known.split('\n').every((v) => q.options!.includes(v)))) return true;
+      store.answer(q.id, known);
+      return false;
+    });
+    const now = open.find((q) => q.message !== null);
+    if (now && !again) return true;
+    const q = now ?? open[0];
+    if (!q || q.id === not) return false;
+    const { text, keyboard } = this.#question(q, store.find(q.jobKey)!, store);
+    const sent = await this.#call<{ message_id: number }>('sendMessage', { chat_id: this.#chat, text, reply_markup: { inline_keyboard: keyboard } });
+    store.asked(q.id, sent.message_id);
+    return true;
+  }
+
+  /** Saves an answer and says so. Returns false if that job is already on its way. */
+  async #save(store: Store, memory: Memory, q: Question, text: string): Promise<boolean> {
+    const row = store.find(q.jobKey);
+    if (!row || (row.status !== 'waiting' && row.status !== 'sent')) return false;
+    store.answer(q.id, text);
+    if (q.reusable) memory.add(q.label, text);
+    if (row.status === 'sent') store.update(row.key, 'waiting'); // the form you saw is out of date now
+    const { all, done } = store.progress(row.key);
+    const shown = `✅ ${q.label.slice(0, 300)}\n→ ${text.split('\n').join(', ').slice(0, 600)}`;
+    const change = [[button('✏️ Change', 'ch', String(q.id))]];
+    if (q.message) await this.#edit(q.message, shown, change);
+    if (done === all) await this.send(`That was the last question for ${row.job.title} | ${row.job.company}. I am filling in its form now.`);
+    return true;
+  }
+
+  /** What you typed, for one question. `sure` is false when you did not use Telegram's reply, so it checks with you first. */
+  async #typed(store: Store, memory: Memory, q: Question, reply: string, sure: boolean): Promise<boolean> {
+    if (q.options) {
+      const parts = q.many ? reply.split(/[,\n]+|\s+(?=\d+\b)/).map((x) => x.trim()).filter(Boolean) : [reply];
+      const found = parts.map((x) => matchOption(q.options!, x));
+      if (found.length && found.every((f) => f.sure)) return this.#save(store, memory, q, [...new Set(found.map((f) => f.hits[0]!))].join('\n'));
+      const near = [...new Set(found.flatMap((f) => f.hits))].slice(0, 12);
+      await this.#call('sendMessage', near.length && !q.many
+        ? { chat_id: this.#chat, text: 'Did you mean one of these?', reply_markup: { inline_keyboard: near.map((o) => [{ text: o.slice(0, 60), callback_data: `q:${q.id}:${q.options!.indexOf(o)}` }]) } }
+        : { chat_id: this.#chat, text: near.length ? `Please write it exactly like in the list. Close ones: ${near.join('; ').slice(0, 800)}` : `"${reply.slice(0, 80)}" is not one of the choices. Tap a button above, or try another word.` });
+      return false;
+    }
+    if (sure) return this.#save(store, memory, q, reply);
+    store.set(`plain:${q.id}`, reply);
+    const id = String(q.id);
+    await this.#call('sendMessage', { chat_id: this.#chat, text: `Is this your answer to "${q.label.slice(0, 300)}"?\n\n${reply.slice(0, 2500)}`, reply_markup: { inline_keyboard: [[button('✅ Yes, use it', 'y', id), button('❌ No', 'n', id)]] } });
+    return false;
+  }
+
+  /** Taps that belong to a question. Undefined means it was some other button. */
+  async #questionTap(verb: string, id: number, n: number, message: number, store: Store, memory: Memory): Promise<{ ok: boolean; says: string } | undefined> {
+    if (!/^(q|t|td|dr|ql|qs|y|n|ch)$/.test(verb)) return undefined;
+    const q = store.question('id', id);
+    const row = q && store.find(q.jobKey);
+    if (!q || !row) return { ok: false, says: 'Not found' };
+    const late = { ok: false, says: 'That application is already on its way or closed' };
+    const save = async (text: string | undefined) => (text && (await this.#save(store, memory, q, text)) ? { ok: true, says: 'Saved' } : late);
+    if (verb === 'q') {
+      if (q.message !== message) await this.#edit(message, `✅ ${q.options?.[n] ?? ''}`);
+      return save(q.options?.[n]);
+    }
+    if (verb === 'dr') return save(store.get(`draft:${id}`));
+    if (verb === 'y' || verb === 'n') {
+      await this.#edit(message, verb === 'y' ? '✅ Used.' : 'OK, not used. Type another answer.');
+      return verb === 'y' ? save(store.get(`plain:${id}`)) : { ok: false, says: 'Not used' };
+    }
+    if (verb === 't') {
+      const was = this.#ticks(store, id);
+      store.set(`ticks:${id}`, JSON.stringify(was.includes(n) ? was.filter((x) => x !== n) : [...was, n]));
+      const { text, keyboard } = this.#question(q, row, store);
+      await this.#edit(message, text, keyboard);
+      return { ok: false, says: was.includes(n) ? 'Removed' : 'Added' };
+    }
+    if (verb === 'td') {
+      const picks = this.#ticks(store, id).sort((a, b) => a - b).map((i) => q.options![i]!);
+      return picks.length ? save(picks.join('\n')) : { ok: false, says: 'Tap at least one choice first' };
+    }
+    if (row.status !== 'waiting' && row.status !== 'sent') return late;
+    if (verb === 'ql') {
+      store.later(id);
+      await this.#edit(message, `⏭ Later: ${q.label.slice(0, 300)}`);
+      if (!(await this.askNext(store, memory, false, id))) await this.send('No other questions now. I will ask this one again after the next search, or send /questions.');
+      return { ok: false, says: 'I will ask again later' };
+    }
+    if (verb === 'qs') {
+      store.update(row.key, 'skipped');
+      await this.#edit(message, `❌ Skipped: ${row.job.title} | ${row.job.company}`);
+      return { ok: true, says: 'Skipped' };
+    }
+    // Change an answer: forget it, and ask again first.
+    store.reopen(id);
+    if (q.reusable) memory.forget(q.label);
+    store.update(row.key, 'waiting');
+    await this.#edit(message, `✏️ Changing: ${q.label.slice(0, 300)}`);
+    for (const other of store.openQuestions()) if (other.message !== null) store.later(other.id);
+    return { ok: true, says: 'Asking again' };
+  }
+
+  /** Lets you choose who presses Submit. Nothing changes until you tap. */
+  offerMode = (now: 'ask' | 'on', s: Settings, intro = '') => this.#call('sendMessage', {
+    chat_id: this.#chat,
+    text: `${intro}Who should press Submit?\n\n👀 You: I fill in every form and show it to you. Nothing is sent until you tap "Submit it".\n\n🚀 Me: I send an application myself only when the job scores ${s.auto.minScore} or more, nothing about it is unclear, and I know every answer. I also tick the required privacy and "my answers are true" boxes for you. At most ${s.auto.dailyMax} a day. For all other jobs I still show you the form.\n\nNow: ${now === 'on' ? '🚀 Me' : '👀 You'}. You can change it any time with /auto`,
+    reply_markup: { inline_keyboard: [[button('👀 I press Submit', 'm', 'ask')], [button('🚀 Send strong matches yourself', 'm', 'on')]] },
+  });
+
+  /** The command list Telegram shows next to the text box. */
+  showCommands = () => this.#call('setMyCommands', { commands: Object.entries(COMMANDS).map(([command, description]) => ({ command, description })) });
+
+  async #command(text: string, store: Store, memory: Memory, settings?: Settings): Promise<number> {
+    const name = text.slice(1).split(/[\s@]/)[0]!.toLowerCase();
+    if (name === 'search') {
+      store.set('run_now', '1');
+      await this.send('🔎 Looking for jobs now. This takes a few minutes.');
+      return 1;
+    }
+    if (name === 'questions') {
+      if (!(await this.askNext(store, memory, true))) await this.send('I have no open questions for you.');
+    } else if (name === 'auto' && settings) await this.offerMode(store.get('auto_mode') === 'on' ? 'on' : settings.auto.mode === 'on' && !store.get('auto_mode') ? 'on' : 'ask', settings);
+    else await this.send(Object.entries(COMMANDS).map(([c, d]) => `/${c}  ${d}`).join('\n'));
+    return 0;
+  }
+
+  /** Reads your taps and messages since the last run. Anything from another chat is ignored. */
+  async readUpdates(store: Store, memory: Memory, wait = 0, received = () => {}, learn?: Learn): Promise<number> {
     const offset = Number(store.get('telegram_offset') ?? 0);
     const updates = await this.#call<Update[]>('getUpdates', { offset, timeout: wait, allowed_updates: ['callback_query', 'message'] }, (wait + 20) * 1000);
     received();
     let count = 0;
-    const answer = (by: 'id' | 'message', value: number, reply: string): boolean => {
-      const q = store.question(by, value);
-      if (!q || !reply) return false;
-      let text = reply;
-      if (q.options) {
-        const picks = reply.split(/[,\s]+/).map((n) => q.options![Number(n) - 1]);
-        if (picks.every((p) => p !== undefined)) text = picks.join('\n');
-        else if (!q.options.includes(reply)) return false;
-      }
-      store.answer(q.id, text);
-      if (q.reusable) memory.add(q.label, text);
-      return true;
-    };
-
     for (const u of updates) {
-      const tap = u.callback_query;
-      const [verb = '', key = '', n] = (tap?.data ?? '').split(':');
-      if (tap?.message && String(tap.message.chat.id) === this.#chat) {
-        const does = TAPS[verb];
-        let ok = false;
-        const row = does && store.find(key);
-        if (verb === 'q') ok = answer('id', Number(key), String(Number(n) + 1));
-        else if (verb === 'dr') {
-          const draft = store.get(`draft:${key}`);
-          ok = !!draft && answer('id', Number(key), draft);
-        } else if (/^s[k1-4]$/.test(verb) && learn) {
-          const done = await this.#skillTap(verb, tap!.data!.split(':').slice(1), tap!.message!.message_id, store, learn.skills, learn.open);
-          await this.#call('answerCallbackQuery', { callback_query_id: tap!.id }).catch(() => {});
-          store.set('telegram_offset', String(u.update_id + 1));
-          if (done) count++;
-          continue;
-        } else if (does && row && ((/^(ok|go|rt)$/.test(verb) && SENT.has(row.status)) || (/^(ok|go)$/.test(verb) && row.status === 'check'))) {
-          ok = false; // never twice
-        } else if (does && row) {
-          // Older messages used "no" for "it did not go through", which is not a vote against the job.
-          const again = verb === 'no' && row.status === 'check';
-          ok = store.update(key, again ? 'wanted' : does.status);
-          if (does.vote && !again) store.vote(key, does.vote);
-        }
-        if (ok) count++;
-        // Telegram rejects answers to old taps. The tap itself is already saved.
-        await this.#call('answerCallbackQuery', { callback_query_id: tap.id, text: ok ? does?.says ?? 'Saved' : row ? 'It has been sent, or may have been, so I will not send it twice' : 'Not found' }).catch(() => {});
-      }
-      const m = u.message;
-      if (m?.text && m.reply_to_message && String(m.chat.id) === this.#chat && answer('message', m.reply_to_message.message_id, m.text.trim())) count++;
+      // One odd message must not block the ones after it.
+      await this.#handle(u, store, memory, learn).then((n) => (count += n), (e: Error) => console.error(`One message was not handled: ${e.message}`));
       store.set('telegram_offset', String(u.update_id + 1));
     }
+    if (count) await this.askNext(store, memory);
     return count;
+  }
+
+  async #handle(u: Update, store: Store, memory: Memory, learn?: Learn): Promise<number> {
+    const m = u.message;
+    if (m?.text && String(m.chat.id) === this.#chat) {
+      const text = m.text.trim();
+      if (text.startsWith('/')) return this.#command(text, store, memory, learn?.settings);
+      const to = m.reply_to_message && store.question('message', m.reply_to_message.message_id);
+      const q = to || store.openQuestions().find((x) => x.message !== null);
+      if (!q) {
+        await this.send('I have no open question for that. Send /help to see what I can do.');
+        return 0;
+      }
+      if (await this.#typed(store, memory, q, text, !!to)) return 1;
+      if (to && !['waiting', 'sent'].includes(store.find(q.jobKey)?.status ?? '')) await this.send('That application is already on its way or closed, so I did not change it.');
+      return 0;
+    }
+
+    const tap = u.callback_query;
+    if (!tap?.message || String(tap.message.chat.id) !== this.#chat) return 0;
+    const [verb = '', key = '', n] = (tap.data ?? '').split(':');
+    // Telegram rejects answers to old taps. The tap itself is already saved.
+    const say = (text?: string) => this.#call('answerCallbackQuery', { callback_query_id: tap.id, text }).catch(() => {});
+
+    if (/^s[k1-4]$/.test(verb) && learn) {
+      const done = await this.#skillTap(verb, tap.data!.split(':').slice(1), tap.message.message_id, store, learn.skills, learn.open);
+      await say();
+      return Number(done);
+    }
+    if (verb === 'm' && (key === 'on' || key === 'ask')) {
+      store.set('auto_mode', key);
+      await this.#edit(tap.message.message_id, key === 'on' ? '🚀 OK. I will send strong matches myself and tell you each time. Everything else still waits for your tap. Change it any time with /auto' : '👀 OK. Nothing is sent until you tap "Submit it". Change it any time with /auto');
+      await say('Saved');
+      return 0;
+    }
+    const about = await this.#questionTap(verb, Number(key), Number(n), tap.message.message_id, store, memory);
+    if (about) {
+      await say(about.says);
+      return Number(about.ok);
+    }
+
+    const does = TAPS[verb];
+    const row = does && store.find(key);
+    let ok = false;
+    if (does && row && !((/^(ok|go|rt)$/.test(verb) && SENT.has(row.status)) || (/^(ok|go)$/.test(verb) && row.status === 'check'))) { // never twice
+      // Older messages used "no" for "it did not go through", which is not a vote against the job.
+      const again = verb === 'no' && row.status === 'check';
+      // A form you saw before you changed an answer is out of date, so it is shown again instead of sent.
+      const stale = verb === 'go' && row.status === 'waiting';
+      if (stale) await say('An answer changed since then, so I will show you the new form first');
+      ok = !stale && store.update(key, again ? 'wanted' : does.status);
+      if (does.vote && !again) store.vote(key, does.vote);
+      if (stale) return 1;
+    }
+    await say(ok ? does?.says ?? 'Saved' : row ? 'It has been sent, or may have been, so I will not send it twice' : 'Not found');
+    return Number(ok);
   }
 }
