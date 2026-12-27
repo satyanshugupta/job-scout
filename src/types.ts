@@ -103,6 +103,8 @@ export interface AutoSettings {
   dailyMax: number;
   /** Days to wait before applying to the same company again. */
   companyGapDays: number;
+  /** Recruiters that post for many employers, so the gap does not apply to them. */
+  agencies: string[];
   /** In "on" mode, may it tick a required privacy notice for you? */
   agreeToPrivacyNotice: boolean;
 }

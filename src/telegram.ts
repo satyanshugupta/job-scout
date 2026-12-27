@@ -160,6 +160,27 @@ export class Telegram {
     await this.#call('sendDocument', form);
   }
 
+  /** For a site that wants a person: the resume, the link, and every answer ready to copy. */
+  async sendSheet(row: Row, s: Settings, report: Report): Promise<void> {
+    const form = new FormData();
+    form.set('chat_id', this.#chat);
+    form.set('parse_mode', 'HTML');
+    form.set('caption', `<b>✋ Ready, but this site wants a person to press Submit</b>\n${jobCaption(row, s).slice(0, 700).replace(/&[^;\s]*$/, '')}\n\nOpen the job, attach this resume, and copy the answers below. Then tap "I applied".`);
+    form.set('reply_markup', JSON.stringify({ inline_keyboard: [[{ text: 'Open job', url: row.job.applyUrl }], [button('📨 I applied', 'ap', row.key), button('❌ Skip', 'no', row.key)]] }));
+    form.set('document', new Blob([await readFile(row.resume!)], { type: 'application/pdf' }), basename(row.resume!));
+    await this.#call('sendDocument', form);
+    // On a phone, one tap copies the text inside <code>.
+    const lines = report.answers.map((a) => `${e(a.label)}\n<code>${e(a.value.slice(0, 3000))}</code>`);
+    for (const c of report.consents) lines.push(`${e(c)}\n(read it and agree yourself)`);
+    let text = '<b>Your answers. Tap one to copy it.</b>';
+    for (const line of [...lines, '']) {
+      if (!line || text.length + line.length > 3900) {
+        await this.#call('sendMessage', { chat_id: this.#chat, parse_mode: 'HTML', text });
+        text = line;
+      } else text += `\n\n${line}`;
+    }
+  }
+
   applied = (row: Row) => this.#call('sendMessage', {
     chat_id: this.#chat, text: `✅ Applied: ${row.job.title} | ${row.job.company}\nWhen you hear back, tap the result so I can learn.`,
     reply_markup: { inline_keyboard: results(row.key) },

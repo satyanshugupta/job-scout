@@ -167,6 +167,8 @@ test('guardrails: hard ones keep the form closed, doubts only stop it from being
   store.add({ ...job, title: 'Other role', company: 'Good Co Pvt Ltd' }, verdict, fit, 'matched');
   store.update(store.list('matched')[0]!.key, 'applied');
   assert.match(why({}), /recently/, 'even your tap does not apply twice to one company');
+  cfg.settings.auto.agencies = ['Good Co'];
+  assert.equal(why({}), 'go', 'a recruiter posts for many employers');
   cfg.settings.auto.mode = 'off';
   assert.match(why({}), /off/);
 });
@@ -182,8 +184,24 @@ test('a human check is never touched', async () => {
   s.cfg.settings.auto.agreeToPrivacyNotice = true;
   new Memory(s.dir).add('Which code editor do you use?', 'VS Code');
   new Memory(s.dir).add('Have you worked on a platform team?', 'No');
-  assert.match((await s.go()).manual[0]?.why ?? '', /human/);
+  assert.equal((await s.go()).manual[0]?.told, true);
   assert.equal(s.submitted.length, 0);
+  assert.match(s.sent.at(-2)!.body.caption, /wants a person/);
+  assert.match(s.sent.at(-1)!.body.text, /code editor[^\n]*\n<code>VS Code<\/code>/, 'every answer is ready to copy');
+});
+
+test('a check that appears after Submit gives you the answers, and the next form of that site skips the dead end', async () => {
+  const box = '<iframe src="https://newassets.hcaptcha.com/captcha/v1/x#frame=challenge" width="300" height="300"></iframe>';
+  const s = ready(HTML.replace("$('go').onclick = () => {", `$('go').onclick = () => { document.body.insertAdjacentHTML('beforeend', '${box}'); return;`));
+  assert.equal((await s.go()).manual[0]?.told, true);
+  assert.equal(s.store.find(s.key)!.status, 'sent');
+  assert.equal(s.submitted.length, 0);
+  s.store.add({ ...job, company: 'Second Co' }, verdict, fit, 'matched');
+  const second = s.store.list('matched')[0]!.key;
+  s.store.update(second, 'ready', RESUME);
+  s.cfg.settings.auto.mode = 'ask';
+  assert.deepEqual(pick(await s.go()), { applied: 0, waiting: 0, shown: 0, manual: 1 });
+  assert.match(s.sent.at(-2)!.body.caption, /Second Co[\s\S]*copy the answers/);
 });
 
 test('follows a freehire link to the company form, and stops if it leads elsewhere', async () => {
@@ -274,7 +292,7 @@ test('"it did not go through" fills the form again, and is not a vote against th
 test('after three stops at one kind of site, it leaves that site to you', async () => {
   const s = ready('<p>Your request was blocked.</p>');
   for (let i = 0; i < 3; i++) assert.match((await s.go()).manual[0]!.why, /does not let my server in/);
-  assert.match((await s.go()).manual[0]!.why, /keeps asking for a person/);
+  assert.match((await s.go()).manual[0]!.why, /so I made only the resume/);
 });
 
 test('a page that fails to load is tried once more, then handed over', async () => {

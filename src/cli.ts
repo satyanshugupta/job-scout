@@ -219,7 +219,8 @@ async function applyAndReport(cfg: Config, dir: string, store: Store, bot: Teleg
       await browser.close();
     }
   }
-  for (const { row, why } of result.manual) {
+  for (const { row, why, told } of result.manual) {
+    if (told) continue;
     try {
       await bot.sendJob(row, cfg.settings, why, askable(row.fit.missing, cfg.profile, answered(dir)));
       store.update(row.key, 'sent');

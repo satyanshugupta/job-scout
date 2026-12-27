@@ -21,6 +21,7 @@ export function holdReason(row: Row, s: Settings, store: Store, now = Date.now()
   if (s.auto.mode === 'off') return 'Automatic applying is off';
   if (!canAutoApply(row.job)) return 'This site needs an account or does not allow bots';
   if (!row.verdict.ok) return row.verdict.reasons[0] ?? 'Failed a hard rule';
+  if (s.auto.agencies.some((a) => companyKey(a) === companyKey(row.job.company))) return undefined;
   const recent = (['applied', 'check', 'interview', 'declined', 'noreply'] as const)
     .flatMap((st) => store.list(st))
     .find((r) => r.key !== row.key && companyKey(r.job.company) === companyKey(row.job.company) && now - Date.parse(r.changedAt ?? '') < s.auto.companyGapDays * 86_400_000);
@@ -37,20 +38,24 @@ export function doubt(row: Row, s: Settings): string | undefined {
 /** Forms opened for new matches in one search. The rest come in the next one. */
 const MOST_FORMS = 12;
 
-export interface AutoResult { applied: number; waiting: number; shown: number; manual: { row: Row; why: string }[] }
+export interface AutoResult { applied: number; waiting: number; shown: number; manual: { row: Row; why: string; /** You have the message already. */ told?: boolean }[] }
 
 /** Three stops in a row by the same kind of site, and its jobs come straight to you for two weeks. */
 const siteOf = (row: Row) => row.job.form ?? new URL(row.job.applyUrl).hostname;
 const STOPS = 3;
 const REST_DAYS = 14;
 function refuses(store: Store, row: Row, now = Date.now()): boolean {
-  const s = JSON.parse(store.get(`stops:${siteOf(row)}`) ?? '{"n":0,"at":0}') as { n: number; at: number };
+  const s = JSON.parse(store.get(`away:${siteOf(row)}`) ?? '{"n":0,"at":0}') as { n: number; at: number };
   return s.n >= STOPS && now - s.at < REST_DAYS * 86_400_000;
 }
 function stopped(store: Store, row: Row, again: boolean): void {
-  const n = again ? (JSON.parse(store.get(`stops:${siteOf(row)}`) ?? '{"n":0}') as { n: number }).n + 1 : 0;
-  store.set(`stops:${siteOf(row)}`, JSON.stringify({ n, at: Date.now() }));
+  const n = again ? (JSON.parse(store.get(`away:${siteOf(row)}`) ?? '{"n":0}') as { n: number }).n + 1 : 0;
+  store.set(`away:${siteOf(row)}`, JSON.stringify({ n, at: Date.now() }));
 }
+
+/** A site that lately asked for a person after Submit gets no Submit button from you. You get the answers to copy instead. */
+const PERSON_DAYS = 3;
+const wantsPerson = (store: Store, row: Row, now = Date.now()) => now - Number(store.get(`person:${siteOf(row)}`) ?? 0) < PERSON_DAYS * 86_400_000;
 
 /** `quick` handles only what you just answered or approved, not new matches. */
 export async function autoApply(cfg: Config, dir: string, store: Store, bot: Telegram, browser: Browser, quick = false, ask?: AskJson, between?: () => Promise<unknown>): Promise<AutoResult> {
@@ -86,7 +91,7 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
       continue;
     }
     if (!yes && refuses(store, row)) {
-      manual(`${siteOf(row)} keeps asking for a person, so I made only the resume`);
+      manual(`${siteOf(row)} does not let my server in, so I made only the resume`);
       continue;
     }
     if (row.status === 'ready' && opened >= MOST_FORMS) continue; // stays in the queue for the next search
@@ -135,7 +140,14 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
         await page.waitForTimeout(1500);
         // Some questions appear only after others are answered, so look twice.
         const second = await fillPage(page, c, row.resume!, nobody);
-        const report = { ...emptyReport(), ...second, filled: [...first.filled, ...second.filled] };
+        const report = { ...emptyReport(), ...second, filled: [...first.filled, ...second.filled], answers: [...first.answers, ...second.answers] };
+        const sheet = async () => {
+          if (!wantsPerson(store, row)) store.set(`person:${siteOf(row)}`, String(Date.now())); // not renewed, so it is tried again later
+          await bot.sendSheet(row, cfg.settings, report);
+          store.update(row.key, 'sent');
+          out.manual.push({ row, why: '', told: true });
+          console.log(`  Answers to copy sent to you: ${row.job.title} | ${row.job.company}`);
+        };
 
         if (!report.filled.some((f) => f.endsWith('your tailored resume'))) {
           manual('I could not attach the resume');
@@ -150,12 +162,13 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
           }
           store.update(row.key, 'waiting');
           out.waiting++;
+          console.log(`  Asking you ${report.unknown.length} questions: ${row.job.title} | ${row.job.company}`);
           await bot.askNext(store, memory);
-        } else if (await humanCheck(page)) {
-          stopped(store, row, true);
-          manual('The site asks you to prove you are human');
+        } else if (wantsPerson(store, row) || (await humanCheck(page))) {
+          await sheet();
         } else if (!yes && (!alone() || report.consents.length)) {
           await bot.showForm(row, cfg.settings, await picture(), report, look);
+          console.log(`  Form shown to you: ${row.job.title} | ${row.job.company}`);
           store.update(row.key, 'sent');
           out.shown++;
         } else {
@@ -172,8 +185,8 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
             return false;
           }
           console.warn(`Not submitted: ${row.job.title} | ${row.job.company}: ${result.why}`);
-          if (result.human) stopped(store, row, true);
           if (result.maybeSent) await bot.checkIt(row, result.why, await picture().catch(() => undefined));
+          else if (result.human) await sheet();
           else if (result.retry && !last) return true;
           else manual(`${result.why}. Nothing was sent`);
         }

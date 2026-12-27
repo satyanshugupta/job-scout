@@ -115,13 +115,13 @@ The form is filled in, but shown to you instead of being sent, if any one of the
 - the location, remote status or job type is unclear, or it asks for more years than you have
 - a notice needs your agreement, `auto.dailyMax` is reached, or you asked for the job yourself by tapping
 
-You get only the link and the resume if you applied to the same company within `auto.companyGapDays`, if the form wants something only you may enter, or if the site shows a CAPTCHA, which is never solved or worked around.
+You get only the link and the resume if you applied to the same company within `auto.companyGapDays` (recruiters in `auto.agencies` are exempt, as they post for many employers), if the form wants something only you may enter, or if the site turns the server away. A CAPTCHA is never solved or worked around: you get the resume, the link and every answer ready to copy, and press Submit yourself.
 
 ### When something goes wrong
 
 A dropped connection is tried again, and a failed search runs again ten minutes later instead of waiting for the next set time. You hear about it only after three failures. `/search` starts one at once.
 
-It watches whether the page really sent anything. If nothing left the page, it tries once more on a fresh page, and then tells you what the form complained about. If something may have been sent, it never sends it again by itself: you get a picture of the page and can answer "it went through" or "try again". When one kind of site turns it away three times in a row, it leaves that site's jobs to you for two weeks.
+It watches whether the page really sent anything. If nothing left the page, it tries once more on a fresh page, and then tells you what the form complained about. If something may have been sent, it never sends it again by itself: you get a picture of the page and can answer "it went through" or "try again". When one kind of site blocks the server three times in a row, it leaves that site's jobs to you for two weeks.
 
 ### Answers
 

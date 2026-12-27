@@ -117,6 +117,8 @@ function scan(): Found[] {
 
 export interface Report {
   filled: string[];
+  /** The same, complete, so you can copy the answers when only a person may submit. */
+  answers: { label: string; value: string }[];
   /** Everything left for you. */
   yours: string[];
   /** Required questions it had no answer for. */
@@ -127,7 +129,7 @@ export interface Report {
   blocked: string[];
 }
 
-export const emptyReport = (): Report => ({ filled: [], yours: [], unknown: [], consents: [], blocked: [] });
+export const emptyReport = (): Report => ({ filled: [], answers: [], yours: [], unknown: [], consents: [], blocked: [] });
 
 /** Gets a missing answer from the person. Return undefined to leave the field empty. */
 export type AskPerson = (field: Field, why: string) => Promise<string | undefined>;
@@ -211,9 +213,11 @@ export async function fillFrame(frame: Frame, c: Context, resume: string, askPer
       if (d.do === 'tick') {
         for (const v of d.values) await put(frame, f, v, resume);
         report.filled.push(`${name}: ${d.values.join(', ')}`);
+        report.answers.push({ label: name, value: d.values.join(', ') });
       } else if (d.do === 'fill') {
         await put(frame, f, d.value, resume);
         report.filled.push(`${name}: ${f.kind === 'file' ? 'your tailored resume' : short(d.value)}`);
+        if (f.kind !== 'file') report.answers.push({ label: name, value: f.kind === 'checkbox' ? 'tick it' : d.value });
       } else {
         if (f.kind === 'combobox') await frame.locator(`[data-scout="${f.index}"]`).press('Escape');
         report.yours.push(`${name} (${d.why})${f.required ? ' REQUIRED' : ''}`);
@@ -232,7 +236,7 @@ export async function fillPage(page: Page, c: Context, resume: string, askPerson
   for (const frame of page.frames()) {
     if (/recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(frame.url())) continue;
     const r = await fillFrame(frame, c, resume, askPerson).catch(() => undefined); // a frame can vanish while loading
-    if (r) for (const k of ['filled', 'yours', 'unknown', 'consents', 'blocked'] as const) (total[k] as unknown[]).push(...r[k]);
+    if (r) for (const k of ['filled', 'answers', 'yours', 'unknown', 'consents', 'blocked'] as const) (total[k] as unknown[]).push(...r[k]);
   }
   return total;
 }

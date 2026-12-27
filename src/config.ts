@@ -6,7 +6,7 @@ import { TECH_NAMES } from './tech.ts';
 import type { AutoSettings, Profile, Settings } from './types.ts';
 
 const NEVER = ['\\bintern', 'trainee', 'fresher', '\\bjunior\\b', '\\btrainer\\b', '\\bmanager\\b', '\\bdirector\\b', '\\bhead of\\b', '\\bvp\\b', '\\bprincipal\\b', '\\bstaff\\b', '\\bsales\\b', 'recruiter'];
-const AUTO: AutoSettings = { mode: 'ask', minScore: 75, dailyMax: 5, companyGapDays: 60, agreeToPrivacyNotice: false };
+const AUTO: AutoSettings = { mode: 'ask', minScore: 75, dailyMax: 5, companyGapDays: 60, agencies: ['Jobgether'], agreeToPrivacyNotice: false };
 const SCHEDULE = { times: ['09:10', '14:10', '20:10'], timeZone: 'Asia/Kolkata' };
 
 function read<T>(dir: string, file: string): T {
