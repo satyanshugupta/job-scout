@@ -67,7 +67,7 @@ export const writeFollowUp = (job: Job, profile: Profile): string =>
   `Hello,\n\nI wrote to you last week about the ${oneLine(job.title, 80)} role. Is it still open? I am still interested, and I am happy to send more details or join a short call.\n\nThank you,\n${profile.name}`;
 
 /** An email waiting for your tap. `rev` goes up with every change, so an old "Send it" button cannot send an old text. */
-export interface Draft { to?: string; who?: string; from?: 'ad' | 'hunter' | 'you'; subject: string; body: string; rev: number; message?: number }
+export interface Draft { to?: string; who?: string; from?: 'ad' | 'other' | 'site' | 'hunter' | 'you'; /** The page it was found on. */ where?: string; subject: string; body: string; rev: number; message?: number }
 
 /** Puts your own words right after the opening, where they are read. */
 export function addLine(body: string, line: string): string {

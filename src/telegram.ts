@@ -257,28 +257,32 @@ export class Telegram {
     if (store.get(`emailed:${row.key}`)) return void (await this.send(`You already emailed ${row.job.company} about this job. I remind you once, five days after it.`));
     if (!row.resume || !existsSync(row.resume)) return void (await this.send(`The resume for ${row.job.title} | ${row.job.company} is no longer on the server, so I cannot attach it.`));
     let draft = JSON.parse(store.get(`maildraft:${row.key}`) ?? 'null') as Draft | null;
-    let note = '';
-    if (!draft) {
+    draft ??= { ...writeEmail(row.job, row.fit.matched, profile, settings), rev: 0 };
+    if (!draft.to) {
       const ad = contactIn(row.job, settings.blockedCompanies);
-      const found = ad ? { to: ad, who: undefined } : await findRecruiter(row.job.company, store).catch((e: Error) => void (note = e.message));
-      draft = { ...writeEmail(row.job, row.fit.matched, profile, settings), rev: 0, ...(found && { ...found, from: ad ? 'ad' as const : 'hunter' as const }) };
+      if (ad) Object.assign(draft, { to: ad, from: 'ad' });
+      else {
+        await this.#call('sendMessage', { chat_id: this.#chat, text: `🔎 The ad gives no address. I am looking for one at ${row.job.company}. This can take a minute.` });
+        Object.assign(draft, await findRecruiter(row.job, store, settings.blockedCompanies).catch(() => undefined));
+      }
+      draft.rev++;
     }
     const form = new FormData();
     form.set('chat_id', this.#chat);
     form.set('caption', '📎 This resume goes with the email below.');
     form.set('document', new Blob([await readFile(row.resume)], { type: 'application/pdf' }), basename(row.resume));
     await this.#call('sendDocument', form);
-    await this.#showDraft(row, draft, store, note);
+    await this.#showDraft(row, draft, store);
   }
 
-  async #showDraft(row: Row, d: Draft, store: Store, note = ''): Promise<void> {
+  async #showDraft(row: Row, d: Draft, store: Store): Promise<void> {
     if (d.message) await this.#edit(d.message, '✏️ Replaced by the newer version below.');
     const before = sentEmails(store).find((x) => d.to && x.to === d.to);
-    const from = { ad: 'the address in the job ad', hunter: 'found on Hunter, not in the ad. Check that the name and company look right', you: 'typed by you' };
+    const from = { ad: 'the address in the job ad', other: 'from another job ad of this company', site: `from their website: ${d.where}. Check that it is the right company`, hunter: 'found on Hunter, not in the ad. Check that the name and company look right', you: 'typed by you' };
     const about = [
       '✉️ <b>Check this email</b>',
-      d.to ? `<b>To:</b> ${d.who ? `${e(d.who.slice(0, 120))}\n` : ''}${e(d.to)}\n(${from[d.from ?? 'you']})`
-        : `<b>To:</b> nobody yet. The ad gives no address${note ? `, and I could not look one up: ${e(note.slice(0, 150))}` : ' and I found none I can trust'}. Look for a recruiter below, then type the address.`,
+      d.to ? `<b>To:</b> ${d.who ? `${e(d.who.slice(0, 120))}\n` : ''}${e(d.to)}\n(${e(from[d.from ?? 'you'])})`
+        : `<b>To:</b> nobody yet. I found no address in their ads or on their website. Try the links below, then type the address.`,
       `<b>Subject:</b> ${e(d.subject)}`,
       ...(before ? [`⚠️ You already wrote to this address on ${before.at.slice(0, 10)}, about ${e(before.company.slice(0, 60))}.`] : []),
       ...(d.to && isFreeMail(d.to) ? ['⚠️ This is a personal address, not a company one. Check that the company is real, and never pay anyone for a job.'] : []),
@@ -287,7 +291,7 @@ export class Telegram {
     const sent = await this.#call<{ message_id: number }>('sendMessage', {
       chat_id: this.#chat, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, text: `${about}\n\n➖➖➖\n${e(d.body)}`,
       reply_markup: { inline_keyboard: [
-        ...(d.to ? [[button('✅ Send it', 'sm', `${row.key}:${d.rev}`)]] : [[{ text: '👤 Recruiters there', url: find('recruiter') }, { text: '👤 Managers there', url: find('engineering manager') }]]),
+        ...(d.to ? [[button('✅ Send it', 'sm', `${row.key}:${d.rev}`)]] : [[{ text: '👤 Recruiters there', url: find('recruiter') }, { text: '👤 Managers there', url: find('engineering manager') }], [{ text: '🔎 Search the web for it', url: `https://www.google.com/search?q=${encodeURIComponent(`"${row.job.company}" careers OR hr OR recruiter email`)}` }]]),
         [button('✏️ Add my own line', 'ml', row.key), button('📝 Change the text', 'mt', row.key)],
         [button(d.to ? '📮 Change address' : '📮 Type the address', 'ma', row.key), button('❌ Do not send', 'mx', row.key)],
       ] },
@@ -363,7 +367,7 @@ export class Telegram {
     if (wait.what === 'to') {
       const to = text.replace(/^mailto:/i, '').trim().toLowerCase();
       if (!ADDRESS.test(to)) return void (await this.send('That is not one email address. Type only the address, for example hr@company.com'));
-      Object.assign(d, { to, who: undefined, from: 'you' });
+      Object.assign(d, { to, who: undefined, where: undefined, from: 'you' });
     } else if (wait.what === 'line') d.body = addLine(d.body, text.slice(0, 600));
     else if (text.length < 40) return void (await this.send('That looks too short for a whole email. Send me the full text, or tap "Add my own line" instead.'));
     else d.body = text.slice(0, 3000);

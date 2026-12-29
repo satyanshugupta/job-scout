@@ -147,7 +147,7 @@ Every job has an **Email them** button, and `/email` lists recent jobs you can s
 To connect Gmail, follow the four steps at the top of [`google/send-mail.gs`](google/send-mail.gs). It is a small script in your own Google account with permission to send mail and nothing else: it cannot read your inbox. It needs a secret key, takes one address at a time and stops at ten emails a day.
 
 - **The text is true.** It uses only sentences from your profile, passes the same guard as the resume, and never mentions pay.
-- **The address** comes from the ad if it gives one. Addresses for privacy, disability support or reporting fraud are ignored. If there is none and you added a free [Hunter](https://hunter.io) key, one lookup is made for that company when you tap, and only a verified address at exactly that company is used. Otherwise you type it. It is never guessed, and LinkedIn and job sites are not searched for addresses.
+- **The address** comes from the ad. If there is none, the bot looks in the company's other open ads, then on its own website (careers and contact pages, at most four, obeying `robots.txt`). From websites it takes only shared mailboxes such as `careers@` or `hr@`, never a person's own address. No account or key is needed. A [Hunter](https://hunter.io) key is used too if you have one, but signing up there needs a work email. If nothing is found, you get links to search and type it. Addresses are never guessed, and LinkedIn and job sites are not read for them. Addresses for privacy, disability support or reporting fraud are ignored.
 - **It warns you** about personal addresses, about writing to the same address again, and when five emails in a day are enough.
 
 ## How it learns
@@ -186,7 +186,7 @@ It does not log in to LinkedIn, Naukri or Indeed, because their terms do not all
 | `src/apply.ts` | The hands-on apply session |
 | `src/email.ts` | Writes the email and finds the address in the ad |
 | `src/gmail.ts`, `google/send-mail.gs` | Send an email from your own Gmail |
-| `src/recruiter.ts` | Looks up one recruiter for one company |
+| `src/recruiter.ts` | Finds where to write when the ad gives no address |
 | `src/direct.ts` | Finds the company's own form for a job seen on a board |
 | `src/learn.ts` | Learns from taps and results |
 | `src/skills.ts` | Skills you add from Telegram |

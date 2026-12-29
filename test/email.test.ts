@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { loadConfig } from '../src/config.ts';
 import { contactIn, dueForReminder, writeEmail } from '../src/email.ts';
 import { gmailScript } from '../src/gmail.ts';
-import { findRecruiter } from '../src/recruiter.ts';
+import { closedPaths, findRecruiter, mainDomain } from '../src/recruiter.ts';
 import { Store } from '../src/store.ts';
 import type { Job } from '../src/types.ts';
 
@@ -49,25 +49,77 @@ test('it reminds once, after five days, on a working day', () => {
   assert.equal(due('2027-01-04T06:00:00Z', { reminded: true }), false);
 });
 
-test('a recruiter is used only when Hunter clearly has the same company and a good address', async () => {
-  const person = (value: string, position: string, status = 'valid', confidence = 95) => ({ value, first_name: 'Priya', last_name: 'Rao', position, confidence, verification: { status } });
-  const ask = async (organization: string, emails: object[], store = new Store(':memory:')) => {
-    let calls = 0;
-    globalThis.fetch = (async (url: string, o: { headers: Record<string, string> }) => {
-      calls++;
+/** A small fake internet: address to page. Anything else is not found. */
+function web(pages: Record<string, string | object | Response>): string[] {
+  const asked: string[] = [];
+  globalThis.fetch = (async (u: string | URL, o: { headers: Record<string, string> }) => {
+    const url = String(u);
+    asked.push(url);
+    if (url.includes('hunter')) {
       assert.equal(o.headers['X-API-KEY'], 'secret');
-      assert.ok(!String(url).includes('secret'), 'the key stays out of the address');
-      return Response.json({ data: { organization, emails } });
-    }) as unknown as typeof fetch;
-    const found = await findRecruiter('Good Co Pvt. Ltd.', store, 'secret');
-    await findRecruiter('Good Co Pvt. Ltd.', store, 'secret');
-    assert.equal(calls, 1, 'one lookup, then remembered');
-    return found;
-  };
-  assert.deepEqual(await ask('Good Co', [person('a@goodco.in', 'HR Head'), person('P@goodco.in', 'Talent Acquisition')]), { to: 'p@goodco.in', who: 'Priya Rao, Talent Acquisition' });
+      assert.ok(!url.includes('secret'), 'the key stays out of the address');
+    }
+    const hit = Object.entries(pages).find(([k]) => url === k || (k.endsWith('*') && url.startsWith(k.slice(0, -1))))?.[1];
+    if (hit === undefined) return new Response('', { status: 404 });
+    if (hit instanceof Response) return hit.clone();
+    return typeof hit === 'string' ? new Response(hit, { headers: { 'content-type': 'text/html; charset=utf-8' } }) : Response.json(hit);
+  }) as typeof fetch;
+  return asked;
+}
+const INDEX = 'https://freehire.me/api/v1/companies/good-co';
+const find = (ad = 'React', key?: string, store = new Store(':memory:')) => findRecruiter(job(ad), store, [], key);
+
+test('it looks in the other ads of the same company first, and remembers the result', async () => {
+  const store = new Store(':memory:');
+  const asked = web({ [INDEX]: { data: { company: { name: 'Good Co' }, jobs: [{ description: '<p>Java</p>' }, { description: '<p>Send your CV to priya@goodco.in</p>' }] } } });
+  assert.deepEqual(await find('React', undefined, store), { to: 'priya@goodco.in', from: 'other' });
+  await find('React', undefined, store);
+  assert.equal(asked.length, 1);
+  web({ [INDEX]: { data: { company: { name: 'Good Company of Texas' }, jobs: [{ description: 'cv to a@texas.com' }] } } });
+  assert.equal(await find(), undefined, 'another company');
+});
+
+test('then it reads the careers page of their own website, and takes only shared mailboxes', async () => {
+  const home = '<title>Good Co | Software</title><a href="/about">About</a><a href="/work/careers">Careers</a> hello@goodco.com ravi@goodco.com';
+  const asked = web({ 'https://goodco.com/': home, 'https://goodco.com/work/careers': 'Write to <a href="mailto:Careers@goodco.com?subject=x">us</a> or boss@goodco.com, jobs@other.com' });
+  assert.deepEqual(await find(), { to: 'careers@goodco.com', from: 'site', where: 'goodco.com/work/careers' });
+  assert.ok(asked.length < 8);
+
+  web({ 'https://goodco.com/': home });
+  assert.equal((await find())!.to, 'hello@goodco.com');
+  assert.match((await find())!.who!, /General mailbox/);
+  web({ 'https://goodco.com/': '<title>Domain for sale</title> hr@goodco.com' });
+  assert.equal(await find(), undefined, 'a guessed address must show the company name');
+  web({ 'https://goodco.com/': new Response(null, { status: 302, headers: { location: 'https://www.hugedomains.com/?d=goodco.com' } }), 'https://www.hugedomains.com/?d=goodco.com': '<title>GoodCo.com is for sale</title> info@hugedomains.com' });
+  assert.equal(await find(), undefined, 'a page that sells the name is not the company');
+  web({ 'https://goodco.com/': '<title>Ship faster</title> GoodCo helps. Why GoodCo? © GoodCo hr@goodco.com' });
+  assert.equal((await find())!.to, 'hr@goodco.com', 'the name on the page is enough');
+  web({ 'https://goodco.com/robots.txt': 'User-agent: *\nDisallow: /', 'https://goodco.com/': `${home} hr@goodco.com` });
+  assert.equal(await find(), undefined, 'robots.txt is obeyed');
+});
+
+test('a link in the ad is used, but never a job site or a private address', async () => {
+  web({ 'https://goodco-labs.dev/': '<title>Good Co</title> jobs@goodco-labs.dev' });
+  assert.equal((await find('More at https://goodco-labs.dev/about and www.linkedin.com/company/good'))!.to, 'jobs@goodco-labs.dev');
+  const asked = web({ 'https://goodco.com/': new Response(null, { status: 302, headers: { location: 'http://10.0.0.1/admin' } }) });
+  await find('See http://127.0.0.1/x https://db.railway.internal/ https://goodco.com:8080/ http://169.254.169.254/latest https://www.linkedin.com/in/x');
+  assert.ok(!asked.some((u) => /127\.0|internal|8080|169\.254|10\.0\.0|linkedin/.test(u)), asked.join(' '));
+});
+
+test('robots.txt rules for every robot are read, others are not', () => {
+  assert.deepEqual(closedPaths('User-agent: BadBot\nDisallow: /\n\nUser-agent: *\nDisallow: /admin # private\nDisallow:\nDisallow: /tmp*'), ['/admin', '/tmp']);
+  assert.equal(mainDomain('www.careers.good.co.in'), 'good.co.in');
+});
+
+test('Hunter is used only with a key, for the same company and a good address', async () => {
+  const person = (value: string, position: string, status = 'valid', confidence = 95) => ({ value, first_name: 'Priya', last_name: 'Rao', position, confidence, verification: { status } });
+  const ask = (organization: string, emails: object[]) => { web({ 'https://api.hunter.io/*': { data: { organization, emails } } }); return find('React', 'secret'); };
+  assert.deepEqual(await ask('Good Co', [person('a@goodco.in', 'HR Head'), person('P@goodco.in', 'Talent Acquisition')]), { to: 'p@goodco.in', who: 'Priya Rao, Talent Acquisition', from: 'hunter' });
   assert.equal(await ask('Good Company of Texas', [person('a@x.com', 'Recruiter')]), undefined);
   assert.equal(await ask('Good Co', [person('a@goodco.in', 'Recruiter', 'invalid'), person('b@goodco.in', 'Recruiter', 'unknown', 40)]), undefined);
-  assert.equal(await findRecruiter('Good Co', new Store(':memory:'), undefined), undefined, 'no key, no lookup');
+  const asked = web({});
+  await find();
+  assert.ok(!asked.some((u) => u.includes('hunter')));
 });
 
 const GMAIL = { GMAIL_SCRIPT_URL: 'https://script.google.com/macros/s/abc_-1/exec', GMAIL_SCRIPT_KEY: 'k' };

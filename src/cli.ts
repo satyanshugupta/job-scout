@@ -359,8 +359,7 @@ async function checkGmail(store: Store, bot: Telegram): Promise<void> {
   console.log(`Gmail: ${r.ok ? 'connected' : r.why}`);
   if (!r.ok) return void (await bot.send(`⚠️ I cannot reach your Gmail script yet: ${r.why}.`));
   store.set('gmail_ok', '1');
-  const finds = process.env.HUNTER_API_KEY ? ' If the ad gives no address, I look for a recruiter on Hunter.' : '';
-  await bot.offerEmails(store, `✅ Your Gmail is connected. Tap "✉️ Email them" on a job: I show you the finished email with the resume, and it goes out only when you tap "✅ Send it".${finds}\n\n`);
+  await bot.offerEmails(store, `✅ Your Gmail is connected. Tap "✉️ Email them" on a job: I show you the finished email with the resume, and it goes out only when you tap "✅ Send it". If the ad gives no address, I look in the company's other ads and on its website.\n\n`);
 }
 
 /** Runs until the server stops it. */
