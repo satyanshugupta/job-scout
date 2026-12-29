@@ -27,12 +27,14 @@ export interface Job {
   employmentType?: string;
   salary?: Salary;
   postedAt?: string;
-  /** The application form behind applyUrl, when the source says which system it is. */
   /** The site the ad is on, when it was found through an index. */
   site?: string;
   /** The whole ad was read, not a preview. */
   full?: boolean;
+  /** The application form behind applyUrl, when the source says which system it is. */
   form?: FormSite;
+  /** An address found outside the ad: in another ad of the company or on its website. */
+  contact?: string;
   /** Always open, so often not a real vacancy. */
   evergreen?: boolean;
   closed?: boolean;

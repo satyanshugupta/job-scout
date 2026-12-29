@@ -90,6 +90,7 @@ export class Store {
   }
 
   update(key: string, status: Status, resume?: string): boolean {
+    if (status === 'applied' && !this.get(`applied:${key}`)) this.set(`applied:${key}`, new Date().toISOString()); // the first time counts
     const r = this.#db.prepare('UPDATE jobs SET status = ?, resume = COALESCE(?, resume), changed_at = ? WHERE key = ?').run(status, resume ?? null, new Date().toISOString(), key);
     return Number(r.changes) > 0;
   }

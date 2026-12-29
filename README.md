@@ -138,7 +138,7 @@ In [Ashby's hiring data](https://www.ashbyhq.com/talent-trends-report/reports/re
 
 ## Emails
 
-Every job has an **Email them** button, and `/email` lists recent jobs you can still write about.
+A job shows an **Email them** button only when there is an address to write to. For all others, apply on their page: hunting for addresses by hand is not worth your time. `/email` lists recent jobs you can still write to.
 
 **With your Gmail connected,** you see the finished email and the resume that goes with it. You can add a line of your own, change the text or the address, and then tap **Send it**. Nothing is sent without that tap, and the same email can never go out twice. Five days later you can send one reminder the same way.
 
@@ -147,7 +147,7 @@ Every job has an **Email them** button, and `/email` lists recent jobs you can s
 To connect Gmail, follow the three steps at the top of [`google/send-mail.gs`](google/send-mail.gs). It is a small script in your own Google account with permission to send mail and nothing else: it cannot read your inbox. It pairs with your bot through a secret key that nobody has to copy, takes one address at a time and stops at ten emails a day.
 
 - **The text is true.** It uses only sentences from your profile, passes the same guard as the resume, and never mentions pay.
-- **The address** comes from the ad. If there is none, the bot looks in the company's other open ads, then on its own website (careers and contact pages, at most four, obeying `robots.txt`). From websites it takes only shared mailboxes such as `careers@` or `hr@`, never a person's own address. No account or key is needed. A [Hunter](https://hunter.io) key is used too if you have one, but signing up there needs a work email. If nothing is found, you get links to search and type it. Addresses are never guessed, and LinkedIn and job sites are not read for them. Addresses for privacy, disability support or reporting fraud are ignored.
+- **The address** comes from the ad. If there is none, the bot looks in the company's other open ads, then on its own website (careers and contact pages, at most four, obeying `robots.txt`). From websites it takes only shared mailboxes such as `careers@` or `hr@`, never a person's own address. No account or key is needed. A [Hunter](https://hunter.io) key is used too if you have one, but signing up there needs a work email. If nothing is found, there is no email button. When the ad says what to send, that part is shown above the email. Addresses are never guessed, and LinkedIn and job sites are not read for them. Addresses for privacy, disability support or reporting fraud are ignored.
 - **It warns you** about personal addresses, about writing to the same address again, and when five emails in a day are enough.
 
 ## How it learns
@@ -161,6 +161,7 @@ It also learns your skills. When a job wants something your profile does not men
 | Source | How |
 |---|---|
 | [freehire](https://freehire.me) | Free API over company boards and job sites. Jobs with a Greenhouse, Lever or Ashby form can be filled in for you. Recent jobs from every other site that name your main skills are sent with a tailored resume, and you apply |
+| [Hacker News](https://news.ycombinator.com/submitted?id=whoishiring) | The monthly "Who is hiring?" thread, read through its [public search API](https://hn.algolia.com/api). Founders post there themselves, and about half give an email address. Ads for remote roles are kept, with the country limits and pay they state. Anyone can post, so check the company |
 | [Himalayas](https://himalayas.app) | Public remote jobs API, filtered to your country |
 | Greenhouse, Lever, Ashby | Each company's public job-board API. Add a company by putting its board name in `settings.json` |
 
@@ -176,6 +177,7 @@ It does not log in to LinkedIn, Naukri or Indeed, because their terms do not all
 
 | Path | Job |
 |---|---|
+| `src/report.ts` | Counts applications, replies and interviews. Sent once a week, or with `/report` |
 | `src/sources/` | One parser per board, all returning the same `Job` shape |
 | `src/filter.ts`, `src/score.ts` | Rules and scoring |
 | `src/tailor.ts` | Picks projects and sentences, then asks the model to reword |

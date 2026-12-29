@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { loadAnswers, Memory } from './answers.ts';
 import { apply } from './apply.ts';
 import { autoApply, type AutoResult } from './auto.ts';
-import { dueForReminder, type Sent } from './email.ts';
+import { addressFor, dueForReminder, type Sent } from './email.ts';
 import { exportForCloud, importFiles, importSeen } from './cloud.ts';
 import { loadConfig, unknownTags, withMode, type Config } from './config.ts';
 import { askable, gaps, onlyScore, Skills } from './skills.ts';
@@ -14,6 +14,7 @@ import { checkJob } from './filter.ts';
 import { geminiClient, type AskJson } from './gemini.ts';
 import { gmailScript } from './gmail.ts';
 import { adjust, learn, summary } from './learn.ts';
+import { findRecruiter } from './recruiter.ts';
 import { openBrowser, writePdf } from './render.ts';
 import { formatLpa, toLpa } from './salary.ts';
 import { schedule } from './schedule.ts';
@@ -91,10 +92,13 @@ async function intake(jobs: Job[], { profile, settings }: Config, store: Store, 
   return { fresh, good, dropped: [...why].sort((a, b) => b[1] - a[1]) };
 }
 
-/** Good and new beats good and old: early applicants are read first. */
-const rank = (r: Row, now = Date.now()) => {
+/**
+ * Good and new beats good and old: early applicants are read first.
+ * An address in the ad beats both, because the email goes straight to someone who is hiring.
+ */
+const rank = (r: Row, blocked: string[], now = Date.now()) => {
   const days = (now - Date.parse(r.job.postedAt ?? '')) / 86_400_000;
-  return r.score + (days <= 2 ? 12 : days <= 5 ? 7 : days <= 10 ? 3 : 0);
+  return r.score + (addressFor(r.job, blocked) ? 40 : 0) + (days <= 2 ? 12 : days <= 5 ? 7 : days <= 10 ? 3 : 0);
 };
 
 /** Matches that waited too long are dropped, and the rest are put in the order worth your time. */
@@ -105,7 +109,7 @@ function queueOf(store: Store, settings: Config['settings'], now = Date.now()): 
     store.save(r.key, { verdict: { ...r.verdict, ok: false, reasons: ['Too old now'] } });
     store.update(r.key, 'rejected');
   }
-  return rows.filter((r) => !old.includes(r)).sort((a, b) => rank(b, now) - rank(a, now));
+  return rows.filter((r) => !old.includes(r)).sort((a, b) => rank(b, settings.blockedCompanies, now) - rank(a, settings.blockedCompanies, now));
 }
 
 /** Counts calls per day so a run can never burn through the free quota. */
@@ -160,6 +164,11 @@ async function makeResumes(cfg: Config, store: Store, outDir: string, limit: num
       const file = [cfg.profile.name, row.job.company, row.job.title].map(safeFileName).join('_').slice(0, 120);
       const path = join(outDir, today(), `${file}_${row.key.slice(0, 4)}.pdf`);
       await writePdf(browser, resume, path, cfg.profile.neverClaim);
+      if (get && !addressFor(row.job, cfg.settings.blockedCompanies)) {
+        // Looked up now, so the email button appears only on jobs where it leads somewhere.
+        const found = await findRecruiter(row.job, store, cfg.settings.blockedCompanies).catch(() => undefined);
+        if (found) store.save(row.key, { job: { ...row.job, contact: found.to } });
+      }
       store.update(row.key, 'ready', path);
       room[kind()]--;
       console.log(`  ${row.score}  ${row.job.title} | ${row.job.company}${ask ? ` (${reworded} lines reworded, ${rejected.length} blocked)` : ''}`);
@@ -306,7 +315,7 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
   }
 }
 
-/** Asks once about old applications and emails, and once a week says what it has learned. */
+/** Asks once about old applications and emails, and once a week counts the results and says what it has learned. */
 async function followUp(store: Store, bot: Telegram, cfg: Config, now = Date.now()): Promise<void> {
   const DAY = 86_400_000;
   for (const row of store.list('applied')) {
@@ -321,6 +330,7 @@ async function followUp(store: Store, bot: Telegram, cfg: Config, now = Date.now
     store.set(`emailed:${sent.key}`, JSON.stringify({ ...sent, reminded: true }));
   }
   if (now - Number(store.get('lesson_at') ?? 0) > 7 * DAY) {
+    await bot.sendReport(store, '', new Date(now));
     await bot.send(summary(learn(store.examples())));
     store.set('lesson_at', String(now));
   }
@@ -339,6 +349,11 @@ async function whatIsNew(cfg: Config, store: Store, bot: Telegram): Promise<void
   if (!store.get('new_080')) {
     store.set('new_080', '1');
     await bot.offerEmails(store, '🔧 I was updated. Every job now has "✉️ Email them": a short email written for that job, with the resume to attach. You read it, add a line of your own and send it from your Gmail. Five days later I remind you once. Three to five good emails a day are enough. Send /email to see this list again.\n\n');
+  }
+  if (!store.get('new_110')) {
+    store.set('new_110', '1');
+    store.set('run_now', '1');
+    await bot.send('🔧 I was updated.\n\n• I now read the monthly "Who is hiring?" thread on Hacker News, where founders post jobs themselves, often with their email. Jobs with an address come first.\n• I include more jobs that are open to any country.\n• "✉️ Email them" appears only when I have an address. For all other jobs, apply on their page. Please do not search for addresses by hand.\n• Once a week I count your applications, replies and interviews. Send /report to see it any time.\n\nI am searching now.');
   }
   if (store.get('new_060')) return;
   const back = store.list('sent').filter((r) => r.vote === null && r.verdict.ok && r.resume && existsSync(r.resume) && canAutoApply(r.job) && Date.now() - Date.parse(r.changedAt ?? '') < 5 * 86_400_000);
@@ -359,7 +374,7 @@ async function checkGmail(store: Store, bot: Telegram): Promise<void> {
   console.log(`Gmail: ${r.ok ? 'connected' : r.why}`);
   if (!r.ok) return void (await bot.send(`⚠️ I cannot reach your Gmail script yet: ${r.why}.${r.why === 'wrong key' ? ' Open it on script.google.com, run "setup" once, then restart me.' : ''}`));
   store.set('gmail_ok', '1');
-  await bot.offerEmails(store, `✅ Your Gmail is connected. Tap "✉️ Email them" on a job: I show you the finished email with the resume, and it goes out only when you tap "✅ Send it". If the ad gives no address, I look in the company's other ads and on its website.\n\n`);
+  await bot.offerEmails(store, `✅ Your Gmail is connected. Tap "✉️ Email them" on a job that has it: I show you the finished email with the resume, and it goes out only when you tap "✅ Send it".\n\n`);
 }
 
 /** Runs until the server stops it. */
@@ -381,6 +396,7 @@ async function serveForever(): Promise<void> {
     store.set('new_060', '1');
     store.set('new_070', '1');
     store.set('new_080', '1');
+    store.set('new_110', '1');
     const { settings } = loadConfig(dir);
     await bot.offerMode(settings.auto.mode === 'on' ? 'on' : 'ask', settings);
   } else await askGaps(loadConfig(dir), dir, store, bot).catch((e: Error) => console.error(e.message));

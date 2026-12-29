@@ -181,7 +181,7 @@ export async function autoApply(cfg: Config, dir: string, store: Store, bot: Tel
             store.set(`applied:${today()}`, String(appliedToday(store) + 1));
             store.update(row.key, 'applied');
             out.applied++;
-            await bot.applied(row);
+            await bot.applied(row, cfg.settings);
             return false;
           }
           console.warn(`Not submitted: ${row.job.title} | ${row.job.company}: ${result.why}`);

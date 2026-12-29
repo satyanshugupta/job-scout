@@ -21,7 +21,7 @@ const HIRING_BOX = /^(hr|hrd|hr[._-]?\w{0,8}|careers?|jobs?|talent|recruit\w*|hi
 const GENERAL_BOX = /^(hello|hi|contact|contactus|info|office|team)$/i;
 /** Pages that belong to someone else, so an address there says nothing about the company. */
 const NOT_THEIRS = /(^|\.)(linkedin|facebook|instagram|twitter|x|youtube|github|google|goo|bit|t|whatsapp|wa|medium|glassdoor|ambitionbox|naukri|foundit|indeed|hirist|instahyre|shine|cutshort|wellfound|internshala|iimjobs|jobgether|himalayas|freehire|lever|greenhouse|ashbyhq|workable|smartrecruiters|bamboohr|zohorecruit|keka|darwinbox|dover|manatal|careers-page|myworkdayjobs|notion|typeform|calendly|crunchbase|wikipedia|apple|microsoft)\.[a-z.]+$/i;
-const AGENT = 'satyanshugupta/job-scout/0.10 (+https://github.com/satyanshugupta/job-scout; personal job search)';
+const AGENT = 'satyanshugupta/job-scout/0.11 (+https://github.com/satyanshugupta/job-scout; personal job search)';
 const MOST_PAGES = 4;
 
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');

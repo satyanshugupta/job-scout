@@ -10,6 +10,7 @@ import { autoApply, doubt, holdReason } from '../src/auto.ts';
 import { loadConfig, withMode } from '../src/config.ts';
 import type { Mail, MailResult } from '../src/gmail.ts';
 import { openBrowser } from '../src/render.ts';
+import { reportText, tally } from '../src/report.ts';
 import { Skills } from '../src/skills.ts';
 import { Store, type Row } from '../src/store.ts';
 import { canAutoApply, isAutoSite, openForm } from '../src/submit.ts';
@@ -452,8 +453,9 @@ test('without an address in the ad it shows where to look, and never guesses one
   const s = setup('ask');
   s.store.update(s.key, 'sent', '/gone.pdf');
   await s.say('/email');
-  assert.equal(s.sent.at(-1)!.body.reply_markup.inline_keyboard[0][0].callback_data, `em:${s.key}`);
-  await s.tapWith(`em:${s.key}`, { skills: new Skills(s.dir), open: () => [], settings: s.cfg.settings, profile: s.cfg.profile });
+  assert.match(s.sent.at(-1)!.body.text, /no recent job left/, 'you are never sent to hunt for an address');
+  await s.tapWith(`em:${s.key}`, { // a button on an older message
+    skills: new Skills(s.dir), open: () => [], settings: s.cfg.settings, profile: s.cfg.profile });
   const { text, reply_markup } = s.sent.at(-2)!.body;
   assert.match(text, /gives no address[\s\S]*Attach your resume/);
   assert.match(JSON.stringify(reply_markup), /engineering%20manager/);
@@ -503,6 +505,49 @@ test('with Gmail connected, it shows the finished email and sends it once, only 
   await s.tapWith(`sf:${s.key}`, learn);
   assert.equal(mails.length, 3, 'one reminder');
   assert.equal(mails[2]!.id, `${s.key}:2`);
+});
+
+test('the email button is there only when there is an address, and first when the ad gives it', async () => {
+  const s = setup('ask');
+  const show = async (more: Partial<Job>) => {
+    s.store.save(s.key, { job: { ...job, applyUrl: 'https://good.co/jobs', ...more } });
+    await s.bot.sendJob(s.store.find(s.key)!, s.cfg.settings);
+    const { caption, reply_markup } = s.sent.at(-1)!.body;
+    return { caption, labels: JSON.parse(reply_markup).inline_keyboard.flat().map((b: { text: string }) => b.text) as string[] };
+  };
+  const none = await show({});
+  assert.ok(none.labels[0] === '🌐 Apply on their page' && !none.labels.includes('✉️ Email them'));
+  const ad = await show({ description: 'React. Write to hr@goodco.in' });
+  assert.equal(ad.labels[0], '✉️ Email them');
+  const site = await show({ contact: 'careers@goodco.in' });
+  assert.match(site.caption, /I found an address: careers@goodco\.in/);
+  assert.ok(site.labels[0] === '🌐 Apply on their page' && site.labels.includes('✉️ Email them'));
+  await s.bot.applied(s.store.find(s.key)!, s.cfg.settings);
+  assert.match(JSON.stringify(s.sent.at(-1)!.body.reply_markup), /Email them/);
+});
+
+test('the report counts each company once, and a result can be given from it', async () => {
+  const s = setup('ask');
+  assert.match(reportText(tally(s.store)), /reached: 0 this week, 0 in total[\s\S]*Nothing was sent this week/);
+  s.store.update(s.key, 'applied');
+  s.store.set(`emailed:${s.key}`, JSON.stringify({ key: s.key, at: new Date().toISOString(), company: 'Good Co' }));
+  for (let i = 0; i < 30; i++) {
+    s.store.add({ ...job, company: `C${i}` }, verdict, fit, 'matched');
+    const { key } = s.store.list('matched')[0]!;
+    s.store.update(key, 'applied');
+    s.store.set(`applied:${key}`, '2026-01-01T00:00:00Z');
+    s.store.update(key, 'noreply');
+  }
+  const t = tally(s.store);
+  assert.deepEqual([t.reached, t.emails.all, t.forms.all, t.waiting], [{ all: 31, week: 1 }, 1, 30, 1]);
+  assert.match(reportText(t), /31 applications and no interview yet[\s\S]*change the resume/);
+
+  await s.say('/report');
+  const [[choice]] = s.sent.at(-1)!.body.reply_markup.inline_keyboard;
+  await s.tap(choice.callback_data);
+  assert.match(s.sent.at(-1)!.body.text, /What did you hear from Good Co/);
+  await s.tap(`iv:${s.key}`);
+  assert.match(reportText(tally(s.store)), /Interviews: 1 this week, 1 in total[\s\S]*You are getting interviews/);
 });
 
 function pick(r: { applied: number; waiting: number; shown: number; manual: unknown[] }) {

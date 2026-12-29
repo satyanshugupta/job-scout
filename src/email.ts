@@ -15,7 +15,8 @@ const FREE_MAIL = /@(gmail|yahoo|outlook|hotmail|rediffmail|proton|protonmail|ic
 
 /** The address the ad itself gives for applications, if there is one. Addresses are never guessed or collected elsewhere. */
 export function contactIn(job: Job, blocked: string[] = []): string | undefined {
-  const text = job.description.replace(/\s*[[(]\s*at\s*[\])]\s*/gi, '@').replace(/\s*[[(]\s*dot\s*[\])]\s*/gi, '.');
+  const text = job.description.replace(/\s*[[(]\s*at\s*[\])]\s*/gi, '@').replace(/\s*[[(]\s*dot\s*[\])]\s*/gi, '.')
+    .replace(/\b(?!(?:apply|us|me|look|find|work|site|email|reach|contact|see|more)\b)([a-z0-9._+-]{2,40}) at ([a-z0-9-]{2,40}) dot ([a-z]{2,10})\b/gi, '$1@$2.$3');
   const never = blocked.map((b) => companyKey(b).split(' ')[0]!).filter((b) => b.length > 3);
   const found = [...text.matchAll(/[a-z0-9][a-z0-9._+-]{0,63}@(?:[a-z0-9-]+\.)+[a-z]{2,15}\b/gi)].filter((m) => {
     const [box = '', domain = ''] = m[0].toLowerCase().split('@');
@@ -23,6 +24,21 @@ export function contactIn(job: Job, blocked: string[] = []): string | undefined 
     return !WRONG_BOX.test(box) && !JOB_SITES.test(domain) && !WRONG_REASON.test(sentence) && !never.some((b) => domain.includes(b));
   }).map((m) => m[0].toLowerCase());
   return found.find((a) => HIRING_BOX.test(a.split('@')[0]!)) ?? found[0];
+}
+
+/** The address to use for a job: the one in the ad, or one found elsewhere before. */
+export const addressFor = (job: Job, blocked: string[] = []): string | undefined => contactIn(job, blocked) ?? job.contact;
+
+/** The part of the ad that says how to apply by email, because many ask for something special. */
+export function howToApply(job: Job, to: string): string | undefined {
+  const box = to.split('@')[0]!;
+  const lines = job.description.split('\n').map((l) => l.trim()).filter(Boolean);
+  const at = lines.findIndex((l) => l.toLowerCase().includes(box) && /@|\bat\b/i.test(l));
+  if (at < 0) return undefined;
+  const text = lines[at]!.length < 60 ? [lines[at - 1], lines[at], lines[at + 1]].filter(Boolean).join(' ') : lines[at]!;
+  const i = text.toLowerCase().indexOf(box);
+  const start = Math.max(0, i - 200);
+  return `${start ? '…' : ''}${oneLine(text.slice(start), 420)}`;
 }
 
 export const isFreeMail = (address: string) => FREE_MAIL.test(address);

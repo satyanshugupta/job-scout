@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { loadConfig } from '../src/config.ts';
-import { contactIn, dueForReminder, writeEmail } from '../src/email.ts';
+import { contactIn, dueForReminder, howToApply, writeEmail } from '../src/email.ts';
 import { gmailScript } from '../src/gmail.ts';
 import { closedPaths, findRecruiter, mainDomain } from '../src/recruiter.ts';
 import { Store } from '../src/store.ts';
@@ -27,6 +27,12 @@ test('it uses only an address the ad gives for applications', () => {
     ['Write to hr@thinkbig.com', undefined],
   ];
   for (const [ad, want] of cases) assert.equal(contactIn(job(ad), ['ThinkBig Software Pvt. Ltd.']), want, ad);
+});
+
+test('it shows what the ad asks you to send', () => {
+  assert.equal(howToApply(job('We build things.\nEmail your CV and a few lines about something you built to hiring [at] good [dot] dev.'), 'hiring@good.dev'), 'Email your CV and a few lines about something you built to hiring [at] good [dot] dev.');
+  assert.match(howToApply(job('About us\nSend a link to your work.\njobs@good.dev\nBye'), 'jobs@good.dev')!, /Send a link to your work\. jobs@good\.dev/);
+  assert.equal(howToApply(job('React'), 'jobs@good.dev'), undefined);
 });
 
 test('the email is short, true and never mentions pay', () => {

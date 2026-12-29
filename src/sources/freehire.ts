@@ -51,7 +51,8 @@ interface Raw {
 
 function toJob(r: Raw, homeCode: string, full = false): Job {
   const pay = r.salary_currency ? r : r.enrichment;
-  const open = (r.regions ?? []).includes('global');
+  // A list of countries is a limit, even when the index also calls the job global.
+  const open = (r.regions ?? []).includes('global') && (!r.countries?.length || r.countries.includes(homeCode.toLowerCase()));
   const extra = r.enrichment?.experience_years_min ? `\n${r.enrichment.experience_years_min}+ years of experience` : '';
   return {
     id: `freehire:${r.public_slug}`,
@@ -93,7 +94,7 @@ export async function fetchFreehire(s: Settings, get: GetJson, wait = 700): Prom
   await read(API, { countries: home, regions: 'global', source: FORMS.join(','), open_within_days: String(s.maxAgeDays) }, false);
   // Old ads on job sites already have hundreds of applicants, so only recent ones are worth your time.
   await read(AGENT, {
-    countries: home, source_exclude: FORMS.join(','), skills: SKILLS, seniority_exclude: 'intern,junior,staff,principal,c_level',
+    countries: home, regions: 'global', source_exclude: FORMS.join(','), skills: SKILLS, seniority_exclude: 'intern,junior,staff,principal,c_level',
     employment_type_exclude: 'contract,internship,part_time', open_within_days: '14', description_format: 'text',
   }, true);
   return [...found.values()];

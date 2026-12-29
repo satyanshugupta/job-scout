@@ -13,6 +13,9 @@ export const isAutoSite = (url: string) => {
   }
 };
 
+/** One job's own page on such a site, not the company's list of jobs. */
+export const isPosting = (url: string) => isAutoSite(url) && /\/jobs\/\d+|\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]{20,}/i.test(url);
+
 /** Reached through freehire's link, which leads to the company's own form. */
 const viaFreehire = (job: Job) => !!job.form && /^https:\/\/freehire\.me\//.test(job.applyUrl);
 
