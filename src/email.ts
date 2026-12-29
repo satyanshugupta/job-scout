@@ -66,6 +66,16 @@ export function writeEmail(job: Job, matched: string[], profile: Profile, settin
 export const writeFollowUp = (job: Job, profile: Profile): string =>
   `Hello,\n\nI wrote to you last week about the ${oneLine(job.title, 80)} role. Is it still open? I am still interested, and I am happy to send more details or join a short call.\n\nThank you,\n${profile.name}`;
 
+/** An email waiting for your tap. `rev` goes up with every change, so an old "Send it" button cannot send an old text. */
+export interface Draft { to?: string; who?: string; from?: 'ad' | 'hunter' | 'you'; subject: string; body: string; rev: number; message?: number }
+
+/** Puts your own words right after the opening, where they are read. */
+export function addLine(body: string, line: string): string {
+  const parts = body.split('\n\n');
+  parts.splice(Math.min(2, parts.length), 0, line.trim());
+  return parts.join('\n\n');
+}
+
 /** What is remembered about an email you sent, so nobody is written to twice by accident. */
 export interface Sent { key: string; at: string; to?: string; company: string; reminded?: boolean }
 

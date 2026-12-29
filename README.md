@@ -138,11 +138,17 @@ In [Ashby's hiring data](https://www.ashbyhq.com/talent-trends-report/reports/re
 
 ## Emails
 
-Every job has an **Email them** button, and `/email` lists recent jobs you can still write about. You get the resume as a file to share into Gmail, and the address, the subject and a short text to copy.
+Every job has an **Email them** button, and `/email` lists recent jobs you can still write about.
+
+**With your Gmail connected,** you see the finished email and the resume that goes with it. You can add a line of your own, change the text or the address, and then tap **Send it**. Nothing is sent without that tap, and the same email can never go out twice. Five days later you can send one reminder the same way.
+
+**Without it,** you get the resume as a file to share into Gmail, and the address, the subject and the text to copy.
+
+To connect Gmail, follow the four steps at the top of [`google/send-mail.gs`](google/send-mail.gs). It is a small script in your own Google account with permission to send mail and nothing else: it cannot read your inbox. It needs a secret key, takes one address at a time and stops at ten emails a day.
 
 - **The text is true.** It uses only sentences from your profile, passes the same guard as the resume, and never mentions pay.
-- **The address comes from the ad itself.** It is never guessed or collected elsewhere. Addresses for privacy, disability support or reporting fraud are ignored, and a Gmail-type address gets a warning. If the ad has none, you get links to find the right person.
-- **You send it.** Add one line of your own about the company first. After you tap **I sent it**, you are reminded once, five days later, on a working day. It warns you before you write to the same address twice, and says when five a day are enough.
+- **The address** comes from the ad if it gives one. Addresses for privacy, disability support or reporting fraud are ignored. If there is none and you added a free [Hunter](https://hunter.io) key, one lookup is made for that company when you tap, and only a verified address at exactly that company is used. Otherwise you type it. It is never guessed, and LinkedIn and job sites are not searched for addresses.
+- **It warns you** about personal addresses, about writing to the same address again, and when five emails in a day are enough.
 
 ## How it learns
 
@@ -179,6 +185,8 @@ It does not log in to LinkedIn, Naukri or Indeed, because their terms do not all
 | `src/auto.ts`, `src/submit.ts` | Guardrails, automatic applying and honest success checks |
 | `src/apply.ts` | The hands-on apply session |
 | `src/email.ts` | Writes the email and finds the address in the ad |
+| `src/gmail.ts`, `google/send-mail.gs` | Send an email from your own Gmail |
+| `src/recruiter.ts` | Looks up one recruiter for one company |
 | `src/direct.ts` | Finds the company's own form for a job seen on a board |
 | `src/learn.ts` | Learns from taps and results |
 | `src/skills.ts` | Skills you add from Telegram |

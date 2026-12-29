@@ -8,6 +8,7 @@ import type { Browser } from 'playwright';
 import { Memory } from '../src/answers.ts';
 import { autoApply, doubt, holdReason } from '../src/auto.ts';
 import { loadConfig, withMode } from '../src/config.ts';
+import type { Mail, MailResult } from '../src/gmail.ts';
 import { openBrowser } from '../src/render.ts';
 import { Skills } from '../src/skills.ts';
 import { Store, type Row } from '../src/store.ts';
@@ -457,6 +458,51 @@ test('without an address in the ad it shows where to look, and never guesses one
   assert.match(text, /gives no address[\s\S]*Attach your resume/);
   assert.match(JSON.stringify(reply_markup), /engineering%20manager/);
   assert.doesNotMatch(JSON.stringify(reply_markup), /Copy address/);
+});
+
+test('with Gmail connected, it shows the finished email and sends it once, only after your tap', async () => {
+  const s = setup('ask');
+  s.store.save(s.key, { job: { ...job, description: 'React. Send your resume to hr@goodco.in' } });
+  s.store.update(s.key, 'sent');
+  const mails: Mail[] = [];
+  let answer: MailResult = { ok: false, unsure: true, why: 'TimeoutError' };
+  const learn = { skills: new Skills(s.dir), open: () => [], settings: s.cfg.settings, profile: s.cfg.profile, mailer: { test: async () => answer, send: async (m: Mail) => { mails.push(m); return answer; } } };
+  const shown = () => s.sent.filter((m) => m.body.text?.includes('Check this email')).at(-1)!;
+  const tapOf = (label: RegExp) => shown().body.reply_markup.inline_keyboard.flat().find((b: { text: string }) => label.test(b.text))?.callback_data as string;
+  await s.tapWith(`em:${s.key}`, learn);
+  assert.match(shown().body.text, /hr@goodco\.in[\s\S]*address in the job ad[\s\S]*Hello,/);
+  assert.equal(mails.length, 0, 'nothing goes out before the tap');
+  const old = tapOf(/Send it/);
+
+  await s.tapWith(tapOf(/my own line/), learn);
+  assert.equal(s.sent.at(-1)!.body.reply_markup.force_reply, true);
+  await s.say('I use your app every day & <love> it.');
+  assert.match(shown().body.text, /I use your app every day &amp; &lt;love&gt; it\./);
+  await s.tapWith(old, learn);
+  assert.equal(mails.length, 0, 'an old button cannot send');
+
+  await s.tapWith(tapOf(/address/i), learn);
+  await s.say('Priya, HR');
+  assert.match(s.sent.at(-1)!.body.text, /not one email address/);
+  await s.say('Priya@GoodCo.in');
+
+  await s.tapWith(tapOf(/Send it/), learn);
+  assert.match(s.sent.at(-1)!.body.text, /may have been sent/);
+  assert.equal(s.store.values('emailed:').length, 0);
+  answer = { ok: true };
+  const send = tapOf(/Send it/);
+  await s.tapWith(send, learn);
+  await s.tapWith(send, learn);
+  assert.equal(mails.length, 2);
+  assert.equal(mails[0]!.id, mails[1]!.id, 'the script knows it is the same email');
+  assert.deepEqual([mails[1]!.to, mails[1]!.file], ['priya@goodco.in', RESUME]);
+  assert.match(mails[1]!.body, /every day & <love> it\./);
+
+  await s.bot.remindEmail(s.store.find(s.key)!, s.cfg.profile, 'priya@goodco.in', true);
+  await s.tapWith(`sf:${s.key}`, learn);
+  await s.tapWith(`sf:${s.key}`, learn);
+  assert.equal(mails.length, 3, 'one reminder');
+  assert.equal(mails[2]!.id, `${s.key}:2`);
 });
 
 function pick(r: { applied: number; waiting: number; shown: number; manual: unknown[] }) {

@@ -1,8 +1,10 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { contactIn, isFreeMail, writeEmail, writeFollowUp, type Sent } from './email.ts';
+import { addLine, contactIn, isFreeMail, writeEmail, writeFollowUp, type Draft, type Sent } from './email.ts';
 import type { Report } from './form.ts';
+import { ADDRESS, type Mailer } from './gmail.ts';
+import { findRecruiter } from './recruiter.ts';
 import { formatLpa, toLpa } from './salary.ts';
 import { normalise, yearsAsText, type Memory } from './answers.ts';
 import type { Skills } from './skills.ts';
@@ -34,6 +36,10 @@ const SENT = new Set<Status>(['applied', 'interview', 'declined', 'noreply']);
 
 /** More than this in a day reads like spam, to them and to Gmail. */
 const EMAILS_A_DAY = 5;
+const MOST_EMAILS = 10;
+/** How long a plain message, without Telegram's reply, still counts as the answer to "type the address". */
+const MAIL_WAIT = 15 * 60_000;
+interface MailWait { key: string; what: 'to' | 'line' | 'text'; message: number; at: number }
 const sentEmails = (store: Store) => store.values('emailed:').map((v) => JSON.parse(v) as Sent);
 
 const button = (text: string, verb: string, key: string) => ({ text, callback_data: `${verb}:${key}` });
@@ -51,7 +57,7 @@ const COMMANDS = {
   help: 'What I can do',
 };
 
-export interface Learn { skills: Skills; open: (about: string) => string[]; settings?: Settings; profile?: Profile }
+export interface Learn { skills: Skills; open: (about: string) => string[]; settings?: Settings; profile?: Profile; mailer?: Mailer }
 
 /** Finds your words in a list. Only a number or the exact words count as sure. */
 export function matchOption(options: string[], reply: string): { sure: boolean; hits: string[] } {
@@ -246,6 +252,125 @@ export class Telegram {
     await this.#call('sendMessage', { chat_id: this.#chat, parse_mode: 'HTML', text: `Tap the text to copy it:\n\n<code>${e(body)}</code>` });
   }
 
+  /** With your Gmail connected: the finished email to check, and one button that sends it with the resume. */
+  async startDraft(row: Row, profile: Profile, settings: Settings, store: Store): Promise<void> {
+    if (store.get(`emailed:${row.key}`)) return void (await this.send(`You already emailed ${row.job.company} about this job. I remind you once, five days after it.`));
+    if (!row.resume || !existsSync(row.resume)) return void (await this.send(`The resume for ${row.job.title} | ${row.job.company} is no longer on the server, so I cannot attach it.`));
+    let draft = JSON.parse(store.get(`maildraft:${row.key}`) ?? 'null') as Draft | null;
+    let note = '';
+    if (!draft) {
+      const ad = contactIn(row.job, settings.blockedCompanies);
+      const found = ad ? { to: ad, who: undefined } : await findRecruiter(row.job.company, store).catch((e: Error) => void (note = e.message));
+      draft = { ...writeEmail(row.job, row.fit.matched, profile, settings), rev: 0, ...(found && { ...found, from: ad ? 'ad' as const : 'hunter' as const }) };
+    }
+    const form = new FormData();
+    form.set('chat_id', this.#chat);
+    form.set('caption', '📎 This resume goes with the email below.');
+    form.set('document', new Blob([await readFile(row.resume)], { type: 'application/pdf' }), basename(row.resume));
+    await this.#call('sendDocument', form);
+    await this.#showDraft(row, draft, store, note);
+  }
+
+  async #showDraft(row: Row, d: Draft, store: Store, note = ''): Promise<void> {
+    if (d.message) await this.#edit(d.message, '✏️ Replaced by the newer version below.');
+    const before = sentEmails(store).find((x) => d.to && x.to === d.to);
+    const from = { ad: 'the address in the job ad', hunter: 'found on Hunter, not in the ad. Check that the name and company look right', you: 'typed by you' };
+    const about = [
+      '✉️ <b>Check this email</b>',
+      d.to ? `<b>To:</b> ${d.who ? `${e(d.who.slice(0, 120))}\n` : ''}${e(d.to)}\n(${from[d.from ?? 'you']})`
+        : `<b>To:</b> nobody yet. The ad gives no address${note ? `, and I could not look one up: ${e(note.slice(0, 150))}` : ' and I found none I can trust'}. Look for a recruiter below, then type the address.`,
+      `<b>Subject:</b> ${e(d.subject)}`,
+      ...(before ? [`⚠️ You already wrote to this address on ${before.at.slice(0, 10)}, about ${e(before.company.slice(0, 60))}.`] : []),
+      ...(d.to && isFreeMail(d.to) ? ['⚠️ This is a personal address, not a company one. Check that the company is real, and never pay anyone for a job.'] : []),
+    ].join('\n\n');
+    const find = (what: string) => people(`${row.job.company} ${what}`);
+    const sent = await this.#call<{ message_id: number }>('sendMessage', {
+      chat_id: this.#chat, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, text: `${about}\n\n➖➖➖\n${e(d.body)}`,
+      reply_markup: { inline_keyboard: [
+        ...(d.to ? [[button('✅ Send it', 'sm', `${row.key}:${d.rev}`)]] : [[{ text: '👤 Recruiters there', url: find('recruiter') }, { text: '👤 Managers there', url: find('engineering manager') }]]),
+        [button('✏️ Add my own line', 'ml', row.key), button('📝 Change the text', 'mt', row.key)],
+        [button(d.to ? '📮 Change address' : '📮 Type the address', 'ma', row.key), button('❌ Do not send', 'mx', row.key)],
+      ] },
+    });
+    store.set(`maildraft:${row.key}`, JSON.stringify({ ...d, message: sent.message_id }));
+  }
+
+  /** Taps under a draft. Undefined means it was some other button. */
+  async #draftTap(verb: string, key: string, rev: number, message: number, store: Store, say: (text?: string) => Promise<unknown>, learn?: Learn): Promise<boolean> {
+    if (!/^(sm|sf|ml|mt|ma|mx)$/.test(verb)) return false;
+    const done = async (p: Promise<unknown>) => { await p; return true; };
+    const row = store.find(key);
+    const d = JSON.parse(store.get(`maildraft:${key}`) ?? 'null') as Draft | null;
+    if (verb === 'sf') {
+      const first = sentEmails(store).find((x) => x.key === key);
+      if (!row || !first?.to || !learn?.mailer || !learn.profile || store.get(`followed:${key}`)) return done(say('Already sent, or not possible any more'));
+      await say('Sending...');
+      const r = await learn.mailer.send({ id: `${key}:2`, to: first.to, subject: `Following up: ${row.job.title.replace(/\s+/g, ' ').slice(0, 120)}`, body: writeFollowUp(row.job, learn.profile), name: learn.profile.name });
+      if (r.ok) store.set(`followed:${key}`, '1');
+      await this.send(r.ok ? `✅ Reminder sent to ${first.to}. That was the last one for this job.` : `⚠️ ${r.unsure ? 'I got no clear answer, so look in your Gmail Sent folder' : 'The reminder was not sent'}: ${r.why}. You can tap the button again. It can never go out twice.`);
+      return true;
+    }
+    if (!row || !d) return done(say('Tap "Email them" on the job again'));
+    if (store.get(`emailed:${key}`)) return done(say('This email was already sent'));
+    if (verb === 'mx') {
+      store.set(`maildraft:${key}`, 'null');
+      store.set('mail_wait', '');
+      await this.#edit(message, `❌ Not sent: ${row.job.title} | ${row.job.company}`);
+      await say('Not sent');
+      return true;
+    }
+    if (verb !== 'sm') {
+      const what = verb === 'ma' ? 'to' as const : verb === 'ml' ? 'line' as const : 'text' as const;
+      const text = {
+        to: `Type the email address for ${row.job.company}.`,
+        line: `Why ${row.job.company}? Type one or two sentences in your own words, for example what you like about their product or which part of the ad fits your work.`,
+        text: 'Copy the email text above, change it, and send me the whole new text.',
+      }[what];
+      const asked = await this.#call<{ message_id: number }>('sendMessage', { chat_id: this.#chat, text, reply_markup: { force_reply: true } });
+      store.set('mail_wait', JSON.stringify({ key, what, message: asked.message_id, at: Date.now() } satisfies MailWait));
+      await say();
+      return true;
+    }
+
+    if (rev !== d.rev || !d.to) return done(say('That version is old. Use the newest one below'));
+    if (!learn?.mailer || !learn.profile) return done(say('Your Gmail is not connected'));
+    if (!row.resume || !existsSync(row.resume)) return done(say('The resume is no longer on the server'));
+    const today = () => sentEmails(store).filter((x) => x.at.slice(0, 10) === new Date().toISOString().slice(0, 10)).length;
+    if (today() >= MOST_EMAILS) return done(say(`${MOST_EMAILS} emails in one day is the limit. Send it tomorrow`));
+    await say('Sending...');
+    const r = await learn.mailer.send({ id: key, to: d.to, subject: d.subject, body: d.body, name: learn.profile.name, file: row.resume });
+    if (!r.ok) {
+      await this.send(`⚠️ ${r.unsure ? 'I got no clear answer from Google, so the email may have been sent. Look in your Gmail Sent folder' : 'The email was not sent'}: ${r.why}. You can tap "Send it" again. It can never go out twice.`);
+      return true;
+    }
+    store.set(`emailed:${key}`, JSON.stringify({ key, at: new Date().toISOString(), to: d.to, company: row.job.company } satisfies Sent));
+    store.vote(key, 1);
+    if (d.from === 'ad' && row.status === 'sent') store.update(key, 'applied'); // the ad asked for exactly this
+    await this.#edit(message, `✅ Sent to ${d.to}\n${row.job.title} | ${row.job.company}\n\n${d.body.slice(0, 3000)}`);
+    const n = today();
+    await this.send(`✅ Your email to ${row.job.company} is sent, with the resume. Replies come to your Gmail.${d.from === 'ad' ? '' : ' Apply on the site too, if you have not.'} I will remind you once, in five days.${n >= EMAILS_A_DAY ? ` That is ${n} emails today, which is enough. More can land you in spam folders.` : ''}`);
+    return true;
+  }
+
+  /** What you typed for a draft: an address, a line of your own, or a new text. */
+  async #draftText(wait: MailWait, text: string, store: Store): Promise<void> {
+    const row = store.find(wait.key);
+    const d = JSON.parse(store.get(`maildraft:${wait.key}`) ?? 'null') as Draft | null;
+    if (!row || !d || store.get(`emailed:${wait.key}`)) {
+      store.set('mail_wait', '');
+      return void (await this.send('That email was already sent or closed.'));
+    }
+    if (wait.what === 'to') {
+      const to = text.replace(/^mailto:/i, '').trim().toLowerCase();
+      if (!ADDRESS.test(to)) return void (await this.send('That is not one email address. Type only the address, for example hr@company.com'));
+      Object.assign(d, { to, who: undefined, from: 'you' });
+    } else if (wait.what === 'line') d.body = addLine(d.body, text.slice(0, 600));
+    else if (text.length < 40) return void (await this.send('That looks too short for a whole email. Send me the full text, or tap "Add my own line" instead.'));
+    else d.body = text.slice(0, 3000);
+    store.set('mail_wait', '');
+    await this.#showDraft(row, { ...d, rev: d.rev + 1 }, store);
+  }
+
   /** Recent jobs you can still write about. */
   async offerEmails(store: Store, intro = ''): Promise<void> {
     const wrote = new Set(sentEmails(store).map((x) => x.key));
@@ -257,10 +382,10 @@ export class Telegram {
   }
 
   /** Once, five days after you wrote. */
-  remindEmail = (row: Row, profile: Profile, to?: string) => this.#call('sendMessage', {
+  remindEmail = (row: Row, profile: Profile, to?: string, canSend = false) => this.#call('sendMessage', {
     chat_id: this.#chat, parse_mode: 'HTML',
-    text: `✉️ You emailed ${e(row.job.company.slice(0, 60))} about ${e(row.job.title.slice(0, 100))} five days ago. If they have not answered, reply once inside the email you sent${to ? ` to ${e(to)}` : ''}. Tap to copy:\n\n<code>${e(writeFollowUp(row.job, profile))}</code>\n\nI will not remind you about this one again. If you have heard from them:`,
-    reply_markup: { inline_keyboard: results(row.key) },
+    text: `✉️ You emailed ${e(row.job.company.slice(0, 60))} about ${e(row.job.title.slice(0, 100))} five days ago. If they have not answered, ${canSend && to ? `I can send ${e(to)} this one reminder` : `reply once inside the email you sent${to ? ` to ${e(to)}` : ''}. Tap to copy`}:\n\n<code>${e(writeFollowUp(row.job, profile))}</code>\n\nI will not remind you about this one again. If you have heard from them:`,
+    reply_markup: { inline_keyboard: [...(canSend && to ? [[button('✅ Send this reminder', 'sf', row.key)]] : []), ...results(row.key)] },
   });
 
   applied = (row: Row) => this.#call('sendMessage', {
@@ -509,6 +634,11 @@ export class Telegram {
     if (m?.text && String(m.chat.id) === this.#chat) {
       const text = m.text.trim();
       if (text.startsWith('/')) return this.#command(text, store, memory, learn?.settings);
+      const wait = JSON.parse(store.get('mail_wait') || 'null') as MailWait | null;
+      if (wait && (m.reply_to_message ? m.reply_to_message.message_id === wait.message : Date.now() - wait.at < MAIL_WAIT)) {
+        await this.#draftText(wait, text, store);
+        return 0;
+      }
       const to = m.reply_to_message && store.question('message', m.reply_to_message.message_id);
       const q = to || store.openQuestions().find((x) => x.message !== null);
       if (!q) {
@@ -550,9 +680,10 @@ export class Telegram {
       return 0;
     }
 
+    if (await this.#draftTap(verb, key, Number(n), tap.message.message_id, store, say, learn)) return 0;
     if (verb === 'em' || verb === 'es') {
       const job = store.find(key);
-      if (verb === 'em' && job && learn?.profile && learn.settings) await this.sendEmail(job, learn.profile, learn.settings, store);
+      if (verb === 'em' && job && learn?.profile && learn.settings) await (learn.mailer ? this.startDraft : this.sendEmail).call(this, job, learn.profile, learn.settings, store);
       if (verb === 'es' && job && !store.get(`emailed:${key}`)) {
         const now: Sent = { key, at: new Date().toISOString(), to: contactIn(job.job, learn?.settings?.blockedCompanies), company: job.job.company };
         store.set(`emailed:${key}`, JSON.stringify(now));
