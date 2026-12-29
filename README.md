@@ -132,6 +132,10 @@ It watches whether the page really sent anything. If nothing left the page, it t
 - **It leaves some things to you:** passwords, ID numbers and your date of birth are never asked for. Personal questions such as gender stay blank unless the form insists, and then it asks you.
 - **It stays off job boards that restrict bots,** including LinkedIn, Naukri, Indeed and Himalayas. It works on the company's own form.
 
+## Referrals
+
+In [Ashby's hiring data](https://www.ashbyhq.com/talent-trends-report/reports/referrals), about 3% of cold applications led to an interview, and about 40% of referrals did. So every job has a **Get a referral** button: a short, true message to copy and links to find people at the company. You choose whom to ask and send it yourself.
+
 ## How it learns
 
 Every ✅, ❌, interview and rejection is an example. After ten, each trait of a job (a technology, a word in the title, the source) gets its average result, pulled towards zero until there is enough evidence. An interview counts four times as much as a tap. Learning can move a score by at most 15 points and can never switch off a hard rule. `npm run scout -- learned` shows what it knows.
@@ -142,7 +146,7 @@ It also learns your skills. When a job wants something your profile does not men
 
 | Source | How |
 |---|---|
-| [freehire](https://freehire.me) | Free API over many company boards. Only jobs with a Greenhouse, Lever or Ashby form are read |
+| [freehire](https://freehire.me) | Free API over company boards and job sites. Jobs with a Greenhouse, Lever or Ashby form can be filled in for you. Recent jobs from every other site that name your main skills are sent with a tailored resume, and you apply |
 | [Himalayas](https://himalayas.app) | Public remote jobs API, filtered to your country |
 | Greenhouse, Lever, Ashby | Each company's public job-board API. Add a company by putting its board name in `settings.json` |
 
@@ -188,6 +192,6 @@ These projects shaped parts of this one:
 
 ## Status
 
-Version 0.6 finds, scores, tailors, applies, learns and runs without a laptop.
+Version 0.7 finds, scores, tailors, applies, learns and runs without a laptop.
 
 Please do not run the job search itself on GitHub's hosted Actions runners. GitHub's terms allow those only for building, testing and publishing a project. The workflow here only runs the tests.

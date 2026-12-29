@@ -12,7 +12,7 @@ import { openBrowser } from '../src/render.ts';
 import { Skills } from '../src/skills.ts';
 import { Store, type Row } from '../src/store.ts';
 import { canAutoApply, isAutoSite, openForm } from '../src/submit.ts';
-import { Telegram } from '../src/telegram.ts';
+import { Telegram, type Learn } from '../src/telegram.ts';
 import type { Job } from '../src/types.ts';
 
 const HTML = readFileSync(new URL('fixtures/auto.html', import.meta.url), 'utf8');
@@ -68,6 +68,7 @@ function setup(mode: 'ask' | 'on', html = HTML) {
     /** A message without Telegram's "reply". */
     say: async (text: string) => { updates = [{ update_id: ++id, message: { chat: { id: 42 }, text } }]; return bot.readUpdates(store, new Memory(dir), 0, undefined, { skills: new Skills(dir), open: () => [], settings: cfg.settings }); },
     bot,
+    tapWith: async (data: string, learn: Learn) => { updates = [{ update_id: ++id, callback_query: { id: 'q', data, message: { message_id: 1, chat: { id: 42 } } } }]; return bot.readUpdates(store, new Memory(dir), 0, undefined, learn); },
     reply: async (to: number, text: string, chat = 42) => { updates = [{ update_id: ++id, message: { chat: { id: chat }, text, reply_to_message: { message_id: to } } }]; return bot.readUpdates(store, new Memory(dir)); },
   };
 }
@@ -409,6 +410,19 @@ test('a dropped connection to Telegram is tried again', async () => {
   calls = 0;
   await assert.rejects(new Telegram('t', '42', 1).send('hi'), /Bad Request/);
   assert.equal(calls, 1, 'a real mistake is not repeated');
+});
+
+test('after you applied yourself, it gives you a true referral message to send', async () => {
+  const s = setup('ask');
+  s.store.update(s.key, 'sent');
+  const learn = { skills: new Skills(s.dir), open: () => [], settings: s.cfg.settings, profile: s.cfg.profile };
+  await s.tapWith(`ap:${s.key}`, learn);
+  const { text, reply_markup } = s.sent.at(-1)!.body;
+  assert.match(text, /applying for the Full Stack Engineer role at Good Co[\s\S]*5\+ years[\s\S]*React[\s\S]*Asha<\/code>/);
+  assert.match(reply_markup.inline_keyboard[0][1].url, /^https:\/\/www\.linkedin\.com\/search\/results\/people\/\?keywords=Good%20Co%20recruiter$/);
+  const n = s.sent.length;
+  await s.tapWith(`ap:${s.key}`, learn);
+  assert.equal(s.sent.length, n, 'only once');
 });
 
 function pick(r: { applied: number; waiting: number; shown: number; manual: unknown[] }) {

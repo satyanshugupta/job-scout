@@ -37,7 +37,12 @@ export function loadConfig(dir: string, now = new Date()): Config {
     profile.summary.base = profile.summary.base.replaceAll('{years}', String(years));
   }
   const saved = read<Settings>(dir, 'settings.json');
-  const settings: Settings = { ...saved, titleNever: saved.titleNever ?? NEVER, auto: { ...AUTO, ...saved.auto }, schedule: { ...SCHEDULE, ...saved.schedule }, myYears: years ?? saved.myYears };
+  const settings: Settings = {
+    ...saved, manualPerRun: saved.manualPerRun ?? 6,
+    // Files made before 0.7 have a limit that was too small for all job sites.
+    maxAiCallsPerDay: saved.manualPerRun === undefined ? Math.max(saved.maxAiCallsPerDay, 40) : saved.maxAiCallsPerDay,
+    titleNever: saved.titleNever ?? NEVER, auto: { ...AUTO, ...saved.auto }, schedule: { ...SCHEDULE, ...saved.schedule }, myYears: years ?? saved.myYears,
+  };
   if (!['off', 'ask', 'on'].includes(settings.auto.mode)) throw new Error('settings.json: auto.mode must be "off", "ask" or "on"');
   for (const p of [...settings.titleInclude, ...settings.titleExclude, ...settings.titleNever]) new RegExp(p); // fail early on a typo
   return { profile, settings };

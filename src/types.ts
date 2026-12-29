@@ -28,6 +28,10 @@ export interface Job {
   salary?: Salary;
   postedAt?: string;
   /** The application form behind applyUrl, when the source says which system it is. */
+  /** The site the ad is on, when it was found through an index. */
+  site?: string;
+  /** The whole ad was read, not a preview. */
+  full?: boolean;
   form?: FormSite;
   /** Always open, so often not a real vacancy. */
   evergreen?: boolean;
@@ -88,6 +92,8 @@ export interface Settings {
   minScore: number;
   dailyLimit: number;
   maxAiCallsPerDay: number;
+  /** Jobs per search that only you can apply to. A short list you finish beats a long one you do not. */
+  manualPerRun: number;
   searches: string[];
   searchPages: number;
   boards: { greenhouse: string[]; lever: string[]; ashby: string[] };

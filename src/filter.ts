@@ -89,6 +89,8 @@ export function checkJob(job: Job, s: Settings, now = new Date(), stackFits = fa
   if (years !== undefined && years > s.maxYearsRequired) reasons.push(`Asks for ${years}+ years`);
   else if (years !== undefined && years > s.myYears) flags.push(`Asks for ${years}+ years`);
 
+  if (/bench (?:candidates?|resources?|profiles?)|(?:submit|shar)(?:ting|ing) (?:any|each|the) (?:candidate'?s? )?(?:profiles?|resumes?)|vendors? only|corp[\s-]to[\s-]corp/i.test(job.description)) reasons.push('For staffing vendors, not for applicants');
+
   if (job.closed) reasons.push('No longer open');
   if (job.evergreen) flags.push('Always-open ad, may not be a real vacancy');
 

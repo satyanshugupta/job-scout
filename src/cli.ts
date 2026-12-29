@@ -49,7 +49,8 @@ const MAX_FULL_READS = 150;
 const today = () => new Date().toLocaleDateString('en-CA');
 
 /** Save every new job with its verdict and score. Returns how many are worth a resume. */
-async function intake(jobs: Job[], { profile, settings }: Config, store: Store, get?: GetJson): Promise<{ fresh: number; good: number }> {
+async function intake(jobs: Job[], { profile, settings }: Config, store: Store, get?: GetJson): Promise<{ fresh: number; good: number; dropped: [string, number][] }> {
+  const why = new Map<string, number>();
   let fresh = 0;
   let good = 0;
   const model = learn(store.examples());
@@ -59,7 +60,7 @@ async function intake(jobs: Job[], { profile, settings }: Config, store: Store, 
     fresh++;
     let fit = scoreJob(job, profile, settings);
     let verdict = checkJob(job, settings, new Date(), fitsStack(fit));
-    if (get && verdict.ok && job.source === 'freehire') {
+    if (get && verdict.ok && job.source === 'freehire' && !job.full) {
       if (++looked > MAX_FULL_READS) {
         fresh--;
         continue; // still new next time
@@ -69,19 +70,40 @@ async function intake(jobs: Job[], { profile, settings }: Config, store: Store, 
       verdict = checkJob(job, settings, new Date(), fitsStack(fit));
       await pause(300);
     }
-    const { shift, why } = adjust({ job, fit }, model);
+    const { shift, why: lesson } = adjust({ job, fit }, model);
     if (shift) {
       fit.total = Math.max(0, Math.min(100, fit.total + shift));
-      if (why.length) verdict.flags.push(`Learned ${shift > 0 ? '+' : ''}${shift}: ${why.join(', ')}`);
+      if (lesson.length) verdict.flags.push(`Learned ${shift > 0 ? '+' : ''}${shift}: ${lesson.join(', ')}`);
     }
     if (verdict.ok && fit.total < settings.minScore) {
       verdict.ok = false;
       verdict.reasons.push(`Score ${fit.total} is below ${settings.minScore}`);
     }
     if (verdict.ok) good++;
+    else {
+      const first = verdict.reasons[0]!.replace(/\(.*|₹.*|\d+/g, '').replace(/\s+/g, ' ').trim();
+      why.set(first, (why.get(first) ?? 0) + 1);
+    }
     store.add(job, verdict, fit, verdict.ok ? 'matched' : 'rejected');
   }
-  return { fresh, good };
+  return { fresh, good, dropped: [...why].sort((a, b) => b[1] - a[1]) };
+}
+
+/** Good and new beats good and old: early applicants are read first. */
+const rank = (r: Row, now = Date.now()) => {
+  const days = (now - Date.parse(r.job.postedAt ?? '')) / 86_400_000;
+  return r.score + (days <= 2 ? 12 : days <= 5 ? 7 : days <= 10 ? 3 : 0);
+};
+
+/** Matches that waited too long are dropped, and the rest are put in the order worth your time. */
+function queueOf(store: Store, settings: Config['settings'], now = Date.now()): Row[] {
+  const rows = store.list('matched');
+  const old = rows.filter((r) => now - Date.parse(r.job.postedAt ?? '') > settings.maxAgeDays * 86_400_000);
+  for (const r of old) {
+    store.save(r.key, { verdict: { ...r.verdict, ok: false, reasons: ['Too old now'] } });
+    store.update(r.key, 'rejected');
+  }
+  return rows.filter((r) => !old.includes(r)).sort((a, b) => rank(b, now) - rank(a, now));
 }
 
 /** Counts calls per day so a run can never burn through the free quota. */
@@ -96,17 +118,28 @@ function limited(ask: AskJson, store: Store, max: number, name = 'ai_calls'): As
 }
 
 async function makeResumes(cfg: Config, store: Store, outDir: string, limit: number, ask?: AskJson, get?: GetJson, only?: Row): Promise<void> {
-  const rows = only ? [only] : store.list('matched', limit);
+  const rows = only ? [only] : queueOf(store, cfg.settings);
   if (!rows.length) return;
+  const room = { form: limit, you: only ? 1 : cfg.settings.manualPerRun };
+  let tries = (room.form + room.you) * 2;
   const browser = await openBrowser();
   try {
     for (const row of rows) {
+      if (tries <= 0 || (!room.form && !room.you)) break;
+      const kind = () => (canAutoApply(row.job) ? 'form' : 'you');
+      if (!only && !room[kind()]) continue;
+      tries--;
       if (get && !canAutoApply(row.job)) {
         const direct = await findDirect(row.job, store, get);
         if (direct) {
           row.job = direct;
           store.save(row.key, { job: direct });
         }
+      }
+      if (get && row.job.id.startsWith('freehire:') && (await fullFreehire(row.job, cfg.settings.homeCountry.code, get).catch(() => row.job)).closed) {
+        store.update(row.key, 'rejected');
+        console.log(`  closed   ${row.job.title} | ${row.job.company}`);
+        continue;
       }
       const { resume, reworded, rejected, fit } = await tailorResume(row.job, cfg.profile, ask);
       if (fit) {
@@ -126,6 +159,7 @@ async function makeResumes(cfg: Config, store: Store, outDir: string, limit: num
       const path = join(outDir, today(), `${file}_${row.key.slice(0, 4)}.pdf`);
       await writePdf(browser, resume, path, cfg.profile.neverClaim);
       store.update(row.key, 'ready', path);
+      room[kind()]--;
       console.log(`  ${row.score}  ${row.job.title} | ${row.job.company}${ask ? ` (${reworded} lines reworded, ${rejected.length} blocked)` : ''}`);
       for (const r of rejected) console.log(`      ${r}`);
     }
@@ -147,7 +181,7 @@ function skillLearner(store: Store, dir: string) {
   const skills = new Skills(dir);
   const { profile, settings } = loadConfig(dir);
   const open = (about: string) => askable(store.find(about)?.fit.missing ?? gaps(store, profile, answered(dir)).map((g) => g.name), profile, answered(dir));
-  return { skills, open, settings };
+  return { skills, open, settings, profile };
 }
 
 /** The model for resumes, and a separate small allowance for form answers. Each has its own daily limit. */
@@ -244,8 +278,8 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
   for (const [name, n] of Object.entries(found.counts)) console.log(`  ${name}: ${n}`);
   for (const err of found.errors) console.warn(`  Problem with ${err}`);
   if (found.errors.length && !found.jobs.length) throw new Error('no job site answered');
-  const { fresh, good } = await intake(found.jobs, cfg, store, getJson);
-  console.log(`${fresh} new jobs, ${good} worth a look.`);
+  const { fresh, good, dropped } = await intake(found.jobs, cfg, store, getJson);
+  console.log(`${fresh} new jobs, ${good} worth a look.${dropped.length ? ` Dropped: ${dropped.slice(0, 8).map(([w, n]) => `${w} ${n}`).join(', ')}` : ''}`);
 
   const ask = useAi ? models(cfg, store).resumes : undefined;
   await makeResumes(cfg, store, outDir, limit, ask, getJson);
@@ -265,7 +299,7 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
       ...(left ? [`⏳ Left for the next search: ${left}`] : []),
     ];
     console.log(did.join(' | '));
-    await bot.send(`Checked ${found.jobs.length} jobs, ${fresh} new.${problems}\n\n${did.join('\n')}`);
+    await bot.send(`Checked ${found.jobs.length} jobs, ${fresh} new, ${good} good.${problems}\n\n${did.join('\n')}`);
     await bot.askNext(store, new Memory(dir), true); // last, so the question is at the bottom of the chat
   }
 }
@@ -289,6 +323,11 @@ async function followUp(store: Store, bot: Telegram, now = Date.now()): Promise<
  * They count as asked for by you, so each form is shown to you first.
  */
 async function whatIsNew(cfg: Config, store: Store, bot: Telegram): Promise<void> {
+  if (!store.get('new_070')) {
+    store.set('new_070', '1');
+    store.set('run_now', '1');
+    await bot.send(`🔧 I was updated. Until now I read only jobs whose form I can fill in, which is a small part of the market. Now I read the other job sites too (Naukri, Foundit, Hirist, LinkedIn and more). There you apply yourself: I send up to ${cfg.settings.manualPerRun} of the best new ones per search, each with a resume made for it.\n\nEvery job also has "🤝 Get a referral": a message to copy, and links to people at that company.\n\nI am searching now.`);
+  }
   if (store.get('new_060')) return;
   const back = store.list('sent').filter((r) => r.vote === null && r.verdict.ok && r.resume && existsSync(r.resume) && canAutoApply(r.job) && Date.now() - Date.parse(r.changedAt ?? '') < 5 * 86_400_000);
   for (const r of back) {
@@ -317,6 +356,7 @@ async function serveForever(): Promise<void> {
     await bot.send('👋 I am running on the server now. I look for jobs three times a day and react to your taps within a minute.');
     store.set('hello', '1');
     store.set('new_060', '1');
+    store.set('new_070', '1');
     const { settings } = loadConfig(dir);
     await bot.offerMode(settings.auto.mode === 'on' ? 'on' : 'ask', settings);
   } else await askGaps(loadConfig(dir), dir, store, bot).catch((e: Error) => console.error(e.message));

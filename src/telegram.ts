@@ -8,7 +8,7 @@ import type { Question, Row, Status, Store } from './store.ts';
 import { escapeHtml as e } from './text.ts';
 import { canAutoApply } from './submit.ts';
 import { TECH_NAMES } from './tech.ts';
-import type { Settings } from './types.ts';
+import type { Profile, Settings } from './types.ts';
 
 interface Update {
   update_id: number;
@@ -44,7 +44,7 @@ const COMMANDS = {
   help: 'What I can do',
 };
 
-export interface Learn { skills: Skills; open: (about: string) => string[]; settings?: Settings }
+export interface Learn { skills: Skills; open: (about: string) => string[]; settings?: Settings; profile?: Profile }
 
 /** Finds your words in a list. Only a number or the exact words count as sure. */
 export function matchOption(options: string[], reply: string): { sure: boolean; hits: string[] } {
@@ -60,12 +60,25 @@ const pairs = <T>(xs: T[]) => xs.reduce<T[][]>((rows, x, i) => (i % 2 ? rows.at(
 /** `about` is the job the skills came from, or "-". */
 const skillButtons = (names: string[], about: string) => pairs(names.slice(0, 12).map((n) => ({ text: n, callback_data: `s1:${n}:${about}` })));
 
+const posted = (at?: string, now = Date.now()) => {
+  const days = Math.floor((now - Date.parse(at ?? '')) / 86_400_000);
+  return Number.isNaN(days) ? '' : days < 1 ? ' · new today' : ` · ${days} day${days === 1 ? '' : 's'} old`;
+};
+
+/** A short, true message you can send to someone at the company. A referral is worth many cold applications. */
+export function referralText(row: Row, profile: Profile, years: number): string {
+  const best = ['React', 'Node.js', 'TypeScript', 'Next.js', 'NestJS', 'JavaScript', 'PostgreSQL', 'AWS'].filter((t) => row.fit.matched.includes(t)).slice(0, 3);
+  const title = row.job.title.length > 70 ? `${row.job.title.slice(0, 69)}…` : row.job.title;
+  return `Hi, I am applying for the ${title} role at ${row.job.company}. I am a full stack developer with ${years}+ years of experience${best.length ? `, working with ${best.join(', ')}` : ''}. Could you refer me, or tell me who is hiring for it? I can send my resume. Thank you, ${profile.name.split(' ')[0]}`;
+}
+const people = (q: string) => `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(q)}`;
+
 export function jobCaption(row: Row, s: Settings): string {
   const { job, verdict, fit } = row;
   const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
   const lines = [
     `<b>${e(cut(job.title, 120))}</b>`,
-    `${e(cut(job.company, 80))} · ${row.score}/100 · ${e(job.source)}`,
+    `${e(cut(job.company, 80))} · ${row.score}/100 · ${e(job.site ?? job.source)}${posted(job.postedAt)}`,
     `Pay: ${formatLpa(toLpa(job.salary, s.fxToInr))}`,
     `Matches: ${e(fit.matched.slice(0, 10).join(', ') || 'none')}`,
   ];
@@ -138,7 +151,7 @@ export class Telegram {
         [{ text: 'Open job', url: row.job.applyUrl }],
         [button(canAutoApply(row.job) ? '✅ Good, fill the form' : '✅ Good match', 'ok', row.key), button('❌ Skip', 'no', row.key)],
         ...(gaps.length ? [[button('➕ I know some of these skills', 'sk', row.key)]] : []),
-        [button('📨 I applied', 'ap', row.key)],
+        [button('📨 I applied', 'ap', row.key), button('🤝 Get a referral', 'rf', row.key)],
       ],
     }));
     form.set('document', new Blob([await readFile(row.resume!)], { type: 'application/pdf' }), basename(row.resume!));
@@ -166,7 +179,7 @@ export class Telegram {
     form.set('chat_id', this.#chat);
     form.set('parse_mode', 'HTML');
     form.set('caption', `<b>✋ Ready, but this site wants a person to press Submit</b>\n${jobCaption(row, s).slice(0, 700).replace(/&[^;\s]*$/, '')}\n\nOpen the job, attach this resume, and copy the answers below. Then tap "I applied".`);
-    form.set('reply_markup', JSON.stringify({ inline_keyboard: [[{ text: 'Open job', url: row.job.applyUrl }], [button('📨 I applied', 'ap', row.key), button('❌ Skip', 'no', row.key)]] }));
+    form.set('reply_markup', JSON.stringify({ inline_keyboard: [[{ text: 'Open job', url: row.job.applyUrl }], [button('📨 I applied', 'ap', row.key), button('❌ Skip', 'no', row.key)], [button('🤝 Get a referral', 'rf', row.key)]] }));
     form.set('document', new Blob([await readFile(row.resume!)], { type: 'application/pdf' }), basename(row.resume!));
     await this.#call('sendDocument', form);
     // On a phone, one tap copies the text inside <code>.
@@ -181,9 +194,16 @@ export class Telegram {
     }
   }
 
+  /** The message to copy, and where to find people to send it to. You send it yourself. */
+  sendReferral = (row: Row, profile: Profile, years: number) => this.#call('sendMessage', {
+    chat_id: this.#chat, parse_mode: 'HTML',
+    text: `🤝 <b>${e(row.job.title.slice(0, 100))} | ${e(row.job.company.slice(0, 60))}</b>\nSend this to one or two people there. Tap it to copy:\n\n<code>${e(referralText(row, profile, years))}</code>`,
+    reply_markup: { inline_keyboard: [[{ text: '👤 Engineers there', url: people(`${row.job.company} software engineer`) }, { text: '👤 Recruiters there', url: people(`${row.job.company} recruiter`) }]] },
+  });
+
   applied = (row: Row) => this.#call('sendMessage', {
     chat_id: this.#chat, text: `✅ Applied: ${row.job.title} | ${row.job.company}\nWhen you hear back, tap the result so I can learn.`,
-    reply_markup: { inline_keyboard: results(row.key) },
+    reply_markup: { inline_keyboard: [[button('🤝 Get a referral', 'rf', row.key)], ...results(row.key)] },
   });
 
   /** Only for a form that may already have reached the company. */
@@ -460,6 +480,13 @@ export class Telegram {
       return Number(about.ok);
     }
 
+    if (verb === 'rf') {
+      const about = store.find(key);
+      if (about && learn?.profile) await this.sendReferral(about, learn.profile, learn.settings?.myYears ?? 0);
+      await say(about ? undefined : 'Not found');
+      return 0;
+    }
+
     const does = TAPS[verb];
     const row = does && store.find(key);
     let ok = false;
@@ -471,6 +498,8 @@ export class Telegram {
       if (stale) await say('An answer changed since then, so I will show you the new form first');
       ok = !stale && store.update(key, again ? 'wanted' : does.status);
       if (does.vote && !again) store.vote(key, does.vote);
+      // Right after applying is the best moment to ask for a referral.
+      if (verb === 'ap' && row.status !== 'applied' && learn?.profile) await this.sendReferral(row, learn.profile, learn.settings?.myYears ?? 0);
       if (stale) return 1;
     }
     await say(ok ? does?.says ?? 'Saved' : row ? 'It has been sent, or may have been, so I will not send it twice' : 'Not found');

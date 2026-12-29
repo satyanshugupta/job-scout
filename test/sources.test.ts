@@ -6,6 +6,7 @@ import { toLpa } from '../src/salary.ts';
 import { greenhousePay, parseAshby, parseGreenhouse, parseLever } from '../src/sources/boards.ts';
 import { fetchFreehire, fullFreehire, parseFreehire } from '../src/sources/freehire.ts';
 import { fetchHimalayas, parseHimalayas } from '../src/sources/himalayas.ts';
+import { canAutoApply } from '../src/submit.ts';
 import { htmlToText } from '../src/text.ts';
 
 // Shapes follow each board's public documentation.
@@ -92,8 +93,14 @@ test('freehire: reads pages until the end, and drops a job that has closed', asy
     urls.push(u);
     return { data: Array.from({ length: u.includes('offset=0') ? 100 : 3 }, (_, i) => ({ ...raw, public_slug: `${u.length}-${i}` })) };
   }, 0);
-  assert.equal(jobs.length, 103);
-  assert.match(urls[0]!, /countries=in.*work_mode=remote.*source=greenhouse%2Clever%2Cashby/);
+  assert.equal(jobs.length, 206);
+  assert.match(urls[0]!, /work_mode=remote.*countries=in.*source=greenhouse%2Clever%2Cashby/);
+  assert.match(urls[2]!, /agent\/jobs\/search.*source_exclude=greenhouse%2Clever%2Cashby.*skills=react/);
+  const [other] = parseFreehire({ data: [{ ...raw, source: 'naukri', description: 'Remote role. React' }] }, 'IN', true);
+  assert.deepEqual([other!.form, other!.site, other!.full], [undefined, 'Naukri', true]);
+  assert.equal(canAutoApply(other!), false, 'only you may apply there');
+  const vendor = checkJob({ ...other!, description: 'Share only your own bench candidates' }, settings, new Date('2026-12-25'));
+  assert.match(vendor.reasons.join(), /staffing vendors/);
   const [job] = parseFreehire({ data: [raw] }, 'IN');
   const closed = await fullFreehire(job!, 'IN', async () => ({ data: { ...raw, closed_at: '2026-12-20T00:00:00Z' } }));
   assert.match(checkJob(closed, settings, new Date('2026-12-25')).reasons.join(), /No longer open/);
