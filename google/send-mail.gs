@@ -3,21 +3,19 @@
  * It runs in your Google account and may only SEND mail. It cannot read, search or delete any.
  *
  * 1. Paste this into a new project on https://script.google.com and save it.
- * 2. Choose "setup" next to the Run button, press Run and allow it. Copy the key it shows.
- * 3. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Copy the web address.
- * 4. On your server, add GMAIL_SCRIPT_URL (the address) and GMAIL_SCRIPT_KEY (the key).
+ * 2. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Allow it, and copy the web address.
+ * 3. On your server, add GMAIL_SCRIPT_URL with that address. The bot then pairs with this script by itself.
  *
- * "Anyone" only means that no Google sign-in is asked for. Without the key, nothing is sent.
+ * "Anyone" only means that no Google sign-in is asked for. The first bot to connect sets a long secret key,
+ * and from then on nothing is sent without it. If your bot ever says "wrong key", run "setup" here once.
  * To stop it for good: Deploy > Manage deployments > Archive.
  */
 var MOST_A_DAY = 10;
 
-/** Run this once. Run it again to replace a key that got out. */
+/** Forgets the paired bot, so the next one to connect is paired instead. */
 function setup() {
-  var key = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  PropertiesService.getScriptProperties().setProperty('key', key);
-  console.log('Emails you can still send today: ' + MailApp.getRemainingDailyQuota());
-  console.log('GMAIL_SCRIPT_KEY=' + key);
+  PropertiesService.getScriptProperties().deleteProperty('key');
+  console.log('Ready to pair. Emails you can still send today: ' + MailApp.getRemainingDailyQuota());
 }
 
 function doPost(e) {
@@ -36,6 +34,10 @@ function doPost(e) {
 
 function handle(m, store) {
   var key = store.getProperty('key');
+  if (!key && m.test && typeof m.key === 'string' && m.key.length >= 32) {
+    store.setProperty('key', m.key);
+    key = m.key;
+  }
   if (!key || m.key !== key) return { ok: false, error: 'wrong key' };
   if (m.test) return { ok: true, left: MailApp.getRemainingDailyQuota() };
 

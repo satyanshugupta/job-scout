@@ -183,7 +183,7 @@ function skillLearner(store: Store, dir: string) {
   const skills = new Skills(dir);
   const { profile, settings } = loadConfig(dir);
   const open = (about: string) => askable(store.find(about)?.fit.missing ?? gaps(store, profile, answered(dir)).map((g) => g.name), profile, answered(dir));
-  return { skills, open, settings, profile, mailer: gmailScript() };
+  return { skills, open, settings, profile, mailer: gmailScript(store) };
 }
 
 /** The model for resumes, and a separate small allowance for form answers. Each has its own daily limit. */
@@ -317,7 +317,7 @@ async function followUp(store: Store, bot: Telegram, cfg: Config, now = Date.now
   for (const sent of store.values('emailed:').map((v) => JSON.parse(v) as Sent)) {
     if (!dueForReminder(sent, cfg.settings.schedule.timeZone, new Date(now))) continue;
     const row = store.find(sent.key);
-    if (row && !['interview', 'declined', 'noreply', 'skipped'].includes(row.status)) await bot.remindEmail(row, cfg.profile, sent.to, !!gmailScript());
+    if (row && !['interview', 'declined', 'noreply', 'skipped'].includes(row.status)) await bot.remindEmail(row, cfg.profile, sent.to, !!gmailScript(store));
     store.set(`emailed:${sent.key}`, JSON.stringify({ ...sent, reminded: true }));
   }
   if (now - Number(store.get('lesson_at') ?? 0) > 7 * DAY) {
@@ -353,11 +353,11 @@ async function whatIsNew(cfg: Config, store: Store, bot: Telegram): Promise<void
 
 /** Says once that your Gmail is connected, or what to fix. */
 async function checkGmail(store: Store, bot: Telegram): Promise<void> {
-  const mailer = gmailScript();
+  const mailer = gmailScript(store);
   if (!mailer || store.get('gmail_ok')) return;
   const r = await mailer.test();
   console.log(`Gmail: ${r.ok ? 'connected' : r.why}`);
-  if (!r.ok) return void (await bot.send(`⚠️ I cannot reach your Gmail script yet: ${r.why}.`));
+  if (!r.ok) return void (await bot.send(`⚠️ I cannot reach your Gmail script yet: ${r.why}.${r.why === 'wrong key' ? ' Open it on script.google.com, run "setup" once, then restart me.' : ''}`));
   store.set('gmail_ok', '1');
   await bot.offerEmails(store, `✅ Your Gmail is connected. Tap "✉️ Email them" on a job: I show you the finished email with the resume, and it goes out only when you tap "✅ Send it". If the ad gives no address, I look in the company's other ads and on its website.\n\n`);
 }
@@ -474,13 +474,6 @@ async function doctor(dir: string): Promise<void> {
     const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     await geminiClient(key, model)('Reply with {"ok": true}', { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } } });
     return model;
-  });
-  await check('Gmail (optional)', async () => {
-    const mailer = gmailScript();
-    if (!mailer) return 'not connected, so you copy emails into Gmail yourself';
-    const answer = await mailer.test();
-    if (!answer.ok) throw new Error(answer.why);
-    return 'connected';
   });
   if (bad) process.exitCode = 1;
 }

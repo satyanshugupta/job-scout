@@ -144,7 +144,7 @@ Every job has an **Email them** button, and `/email` lists recent jobs you can s
 
 **Without it,** you get the resume as a file to share into Gmail, and the address, the subject and the text to copy.
 
-To connect Gmail, follow the four steps at the top of [`google/send-mail.gs`](google/send-mail.gs). It is a small script in your own Google account with permission to send mail and nothing else: it cannot read your inbox. It needs a secret key, takes one address at a time and stops at ten emails a day.
+To connect Gmail, follow the three steps at the top of [`google/send-mail.gs`](google/send-mail.gs). It is a small script in your own Google account with permission to send mail and nothing else: it cannot read your inbox. It pairs with your bot through a secret key that nobody has to copy, takes one address at a time and stops at ten emails a day.
 
 - **The text is true.** It uses only sentences from your profile, passes the same guard as the resume, and never mentions pay.
 - **The address** comes from the ad. If there is none, the bot looks in the company's other open ads, then on its own website (careers and contact pages, at most four, obeying `robots.txt`). From websites it takes only shared mailboxes such as `careers@` or `hr@`, never a person's own address. No account or key is needed. A [Hunter](https://hunter.io) key is used too if you have one, but signing up there needs a work email. If nothing is found, you get links to search and type it. Addresses are never guessed, and LinkedIn and job sites are not read for them. Addresses for privacy, disability support or reporting fraud are ignored.

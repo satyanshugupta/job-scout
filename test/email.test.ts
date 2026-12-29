@@ -122,30 +122,34 @@ test('Hunter is used only with a key, for the same company and a good address', 
   assert.ok(!asked.some((u) => u.includes('hunter')));
 });
 
-const GMAIL = { GMAIL_SCRIPT_URL: 'https://script.google.com/macros/s/abc_-1/exec', GMAIL_SCRIPT_KEY: 'k' };
+const SCRIPT = 'https://script.google.com/macros/s/abc_-1/exec';
 
-test('the key goes only to Google, and an unclear answer is reported as unsure', async () => {
-  assert.equal(gmailScript({}), undefined);
-  let calls = 0;
-  const reply = (f: () => Response) => { calls = 0; globalThis.fetch = (async () => { calls++; return f(); }) as unknown as typeof fetch; };
+test('the key is made once, goes only to Google, and an unclear answer is reported as unsure', async () => {
+  const store = new Store(':memory:');
+  assert.equal(gmailScript(store, undefined), undefined);
+  const keys: string[] = [];
+  const reply = (f: () => Response) => { keys.length = 0; globalThis.fetch = (async (_: string, o: { body: string }) => { keys.push(JSON.parse(o.body).key); return f(); }) as unknown as typeof fetch; };
   reply(() => Response.json({ ok: true }));
-  assert.equal((await gmailScript({ ...GMAIL, GMAIL_SCRIPT_URL: 'https://evil.example/macros/s/abc/exec' })!.test()).ok, false);
-  assert.equal(calls, 0);
-  assert.deepEqual(await gmailScript(GMAIL)!.test(), { ok: true });
+  assert.equal((await gmailScript(store, 'https://evil.example/macros/s/abc/exec')!.test()).ok, false);
+  assert.equal(keys.length, 0);
+  assert.deepEqual(await gmailScript(store, SCRIPT)!.test(), { ok: true });
+  await gmailScript(store, SCRIPT)!.test();
+  assert.match(keys[0]!, /^[0-9a-f]{64}$/);
+  assert.equal(keys[0], keys[1]);
   reply(() => Response.json({ ok: false, error: 'wrong key' }));
-  assert.deepEqual(await gmailScript(GMAIL, 1)!.test(), { ok: false, unsure: false, why: 'wrong key' });
-  assert.equal(calls, 1);
+  assert.deepEqual(await gmailScript(store, SCRIPT, 1)!.test(), { ok: false, unsure: false, why: 'wrong key' });
+  assert.equal(keys.length, 1);
   reply(() => new Response('<html>Sign in</html>'));
-  const r = await gmailScript(GMAIL, 1)!.test();
+  const r = await gmailScript(store, SCRIPT, 1)!.test();
   assert.ok(!r.ok && r.unsure && /Anyone/.test(r.why));
-  assert.equal(calls, 2);
+  assert.equal(keys.length, 2);
 });
 
 test('the Google script needs the key, takes one address, sends once and stops at the daily limit', () => {
   const sent: unknown[][] = [];
   const kept: Record<string, string> = {};
   let broken = false;
-  const props = { getProperty: (k: string) => kept[k] ?? null, setProperty: (k: string, v: string) => { kept[k] = v; } };
+  const props = { getProperty: (k: string) => kept[k] ?? null, setProperty: (k: string, v: string) => { kept[k] = v; }, deleteProperty: (k: string) => { delete kept[k]; } };
   const google = {
     PropertiesService: { getScriptProperties: () => props }, LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     MailApp: { getRemainingDailyQuota: () => 100, sendEmail: (...a: unknown[]) => { if (broken) throw new Error('Service down'); sent.push(a); } },
@@ -154,11 +158,14 @@ test('the Google script needs the key, takes one address, sends once and stops a
   } as Record<string, unknown>;
   runInNewContext(readFileSync('google/send-mail.gs', 'utf8'), google);
   const post = (m: object) => JSON.parse((google.doPost as (e: object) => string)({ postData: { contents: JSON.stringify(m) } }));
-  const mail = { key: 'abab', id: '1', to: 'hr@goodco.in', subject: 's', body: 'b', name: 'Asha', file: { name: 'cv.pdf', data: Buffer.from('pdf').toString('base64') } };
-  assert.equal(post({ ...mail, key: undefined }).error, 'wrong key', 'also before setup');
-  (google.setup as () => void)();
+  const key = 'k'.repeat(64);
+  const mail = { key, id: '1', to: 'hr@goodco.in', subject: 's', body: 'b', name: 'Asha', file: { name: 'cv.pdf', data: Buffer.from('pdf').toString('base64') } };
+  assert.equal(post(mail).error, 'wrong key', 'nothing is sent before pairing');
+  assert.equal(post({ key: 'short', test: true }).error, 'wrong key');
+  assert.deepEqual(post({ key, test: true }), { ok: true, left: 100 });
+  assert.equal(post({ key: 'z'.repeat(64), test: true }).error, 'wrong key', 'a second bot cannot take over');
   assert.equal(post({ ...mail, key: 'x' }).error, 'wrong key');
-  assert.deepEqual(post({ key: 'abab', test: true }), { ok: true, left: 100 });
+  assert.deepEqual(post({ key, test: true }), { ok: true, left: 100 });
   for (const to of ['a@b.in,c@d.in', 'a@b.in; c@d.in', 'A <a@b.in>', '']) assert.match(post({ ...mail, to }).error, /one plain/);
   broken = true;
   assert.match(post(mail).error, /Service down/);
@@ -169,4 +176,6 @@ test('the Google script needs the key, takes one address, sends once and stops a
   assert.equal(JSON.stringify(sent[0]), JSON.stringify(['hr@goodco.in', 's', 'b', { name: 'Asha', attachments: [['pdf', 'application/pdf', 'cv.pdf']] }]));
   for (let i = 2; i <= 10; i++) assert.equal(post({ ...mail, id: String(i) }).ok, true);
   assert.match(post({ ...mail, id: '11' }).error, /limit/);
+  (google.setup as () => void)();
+  assert.equal(post({ key: 'z'.repeat(64), test: true }).ok, true, 'after setup a new bot can pair');
 });

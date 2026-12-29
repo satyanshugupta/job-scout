@@ -1,6 +1,8 @@
 /** Sends through your own small Google script (google/send-mail.gs), because free servers block normal email. */
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
+import type { Store } from './store.ts';
 
 export interface Mail { /** The same email always has the same id, so it can never go out twice. */ id: string; to: string; subject: string; body: string; name: string; file?: string }
 /** `unsure`: no clear answer came back, so it may have been sent. Trying again is safe. */
@@ -9,10 +11,11 @@ export type Mailer = { send: (m: Mail) => Promise<MailResult>; test: () => Promi
 
 export const ADDRESS = /^[a-z0-9][a-z0-9._%+'-]{0,63}@(?:[a-z0-9-]+\.)+[a-z]{2,15}$/i;
 
-export function gmailScript(env: NodeJS.ProcessEnv = process.env, pause = 3000): Mailer | undefined {
-  const url = env.GMAIL_SCRIPT_URL?.trim();
-  const key = env.GMAIL_SCRIPT_KEY?.trim().replace(/^GMAIL_SCRIPT_KEY=/, '');
-  if (!url || !key) return undefined;
+/** The key is made here once and kept with the bot's other data. The first `test` pairs it with the script. */
+export function gmailScript(store: Store, url = process.env.GMAIL_SCRIPT_URL?.trim(), pause = 3000): Mailer | undefined {
+  if (!url) return undefined;
+  const key = store.get('gmail_key') ?? randomBytes(32).toString('hex');
+  store.set('gmail_key', key);
 
   const post = async (body: object): Promise<MailResult> => {
     // The key must only ever go to Google.

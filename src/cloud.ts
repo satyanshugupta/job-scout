@@ -24,7 +24,7 @@ export function exportForCloud(dir: string, store: Store, env: NodeJS.ProcessEnv
     learned: existsSync(join(dir, 'learned.json')) ? read('learned.json') : undefined,
     seen: KEEP.flatMap((s) => store.list(s)).map((r) => ({ company: r.job.company, title: r.job.title, status: r.status, vote: r.vote, matched: r.fit.matched })),
   };
-  const lines = ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'GMAIL_SCRIPT_URL', 'GMAIL_SCRIPT_KEY', 'HUNTER_API_KEY'].filter((k) => env[k]).map((k) => `${k}=${env[k]}`);
+  const lines = ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'GMAIL_SCRIPT_URL', 'HUNTER_API_KEY'].filter((k) => env[k]).map((k) => `${k}=${env[k]}`);
   lines.push(`JOB_SCOUT_FILES=${gzipSync(JSON.stringify(pack), { level: 9 }).toString('base64')}`);
   const path = join(dir, 'railway-variables.txt');
   writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
