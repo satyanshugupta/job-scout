@@ -163,7 +163,7 @@ test('guardrails: hard ones keep the form closed, doubts only stop it from being
   assert.match(look({ score: 60 }), /under 75/);
   assert.match(look({ verdict: { ...verdict, ai: { verdict: 'weak', reason: 'needs Kafka' } } }), /needs Kafka/);
   assert.match(look({ verdict: { ...verdict, flags: ['Asks for 6+ years'] } }), /6\+ years/);
-  assert.match(why({ job: { ...job, applyUrl: 'https://himalayas.app/x' } }), /account/);
+  assert.match(why({ job: { ...job, applyUrl: 'https://himalayas.app/x' } }), /no form I can fill in/);
   assert.match(why({ verdict: { ok: false, reasons: ['Blocked company'], flags: [] } }), /Blocked/);
   store.add({ ...job, title: 'Other role', company: 'Good Co Pvt Ltd' }, verdict, fit, 'matched');
   store.update(store.list('matched')[0]!.key, 'applied');
@@ -423,6 +423,40 @@ test('after you applied yourself, it gives you a true referral message to send',
   const n = s.sent.length;
   await s.tapWith(`ap:${s.key}`, learn);
   assert.equal(s.sent.length, n, 'only once');
+});
+
+test('an email is prepared for you to send, and saved only when you say you sent it', async () => {
+  const s = setup('ask');
+  s.store.save(s.key, { job: { ...job, description: 'React. Send your resume to hr@goodco.in' } });
+  s.store.update(s.key, 'sent');
+  const learn = { skills: new Skills(s.dir), open: () => [], settings: s.cfg.settings, profile: s.cfg.profile };
+  await s.tapWith(`em:${s.key}`, learn);
+  const [file, text] = s.sent.slice(-2).map((m) => m.body);
+  assert.ok(file!.document && file!.caption.length < 1024);
+  assert.match(file!.caption, /To: <code>hr@goodco\.in<\/code>/);
+  assert.equal(JSON.parse(file!.reply_markup).inline_keyboard[0][0].copy_text.text, 'hr@goodco.in');
+  assert.match(text!.text, /<code>Hello,[\s\S]*Good Co[\s\S]*<\/code>$/);
+  assert.equal(s.store.values('emailed:').length, 0);
+
+  await s.tapWith(`es:${s.key}`, learn);
+  await s.tapWith(`es:${s.key}`, learn);
+  assert.equal(s.store.values('emailed:').length, 1);
+  await s.tapWith(`em:${s.key}`, learn);
+  assert.match(s.sent.at(-2)!.body.caption, /already wrote to them/);
+  await s.say('/email');
+  assert.match(s.sent.at(-1)!.body.text, /no recent job/);
+});
+
+test('without an address in the ad it shows where to look, and never guesses one', async () => {
+  const s = setup('ask');
+  s.store.update(s.key, 'sent', '/gone.pdf');
+  await s.say('/email');
+  assert.equal(s.sent.at(-1)!.body.reply_markup.inline_keyboard[0][0].callback_data, `em:${s.key}`);
+  await s.tapWith(`em:${s.key}`, { skills: new Skills(s.dir), open: () => [], settings: s.cfg.settings, profile: s.cfg.profile });
+  const { text, reply_markup } = s.sent.at(-2)!.body;
+  assert.match(text, /gives no address[\s\S]*Attach your resume/);
+  assert.match(JSON.stringify(reply_markup), /engineering%20manager/);
+  assert.doesNotMatch(JSON.stringify(reply_markup), /Copy address/);
 });
 
 function pick(r: { applied: number; waiting: number; shown: number; manual: unknown[] }) {

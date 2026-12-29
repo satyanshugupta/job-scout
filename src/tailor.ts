@@ -8,7 +8,7 @@ const BULLETS_PER_PROJECT = [4, 2, 2, 2];
 const overlap = (tags: string[], wanted: Set<string>) => tags.filter((t) => wanted.has(t)).length;
 
 /** Best matches first; ties keep the order written in the profile. */
-function best(bullets: Bullet[], wanted: Set<string>, count: number): string[] {
+export function best(bullets: Bullet[], wanted: Set<string>, count: number): string[] {
   return bullets
     .map((b, i) => ({ b, i, hits: overlap(b.tags, wanted) }))
     .sort((x, y) => y.hits - x.hits || x.i - y.i)

@@ -1,5 +1,7 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { contactIn, isFreeMail, writeEmail, writeFollowUp, type Sent } from './email.ts';
 import type { Report } from './form.ts';
 import { formatLpa, toLpa } from './salary.ts';
 import { normalise, yearsAsText, type Memory } from './answers.ts';
@@ -30,6 +32,10 @@ const TAPS: Record<string, { status: Status; vote?: 1 | -1; says?: string }> = {
 
 const SENT = new Set<Status>(['applied', 'interview', 'declined', 'noreply']);
 
+/** More than this in a day reads like spam, to them and to Gmail. */
+const EMAILS_A_DAY = 5;
+const sentEmails = (store: Store) => store.values('emailed:').map((v) => JSON.parse(v) as Sent);
+
 const button = (text: string, verb: string, key: string) => ({ text, callback_data: `${verb}:${key}` });
 const results = (key: string) => [[button('📞 Interview', 'iv', key), button('👎 Rejected', 'rj', key), button('🤷 No reply', 'nr', key)]];
 
@@ -39,6 +45,7 @@ const MOST_BUTTONS = 30;
 
 const COMMANDS = {
   search: 'Look for jobs now',
+  email: 'Write an email about a recent job',
   questions: 'Show the question I am waiting for',
   auto: 'Choose who presses Submit',
   help: 'What I can do',
@@ -83,6 +90,8 @@ export function jobCaption(row: Row, s: Settings): string {
     `Matches: ${e(fit.matched.slice(0, 10).join(', ') || 'none')}`,
   ];
   if (fit.missing.length) lines.push(`You lack: ${e(fit.missing.slice(0, 8).join(', '))}`);
+  const to = contactIn(job, s.blockedCompanies);
+  if (to) lines.push(`📧 The ad gives an address: ${e(to)}`);
   if (verdict.ai) lines.push(`AI check: ${e(verdict.ai.verdict)}. ${e(cut(verdict.ai.reason, 160))}`);
   if (verdict.flags.length) lines.push(`Check: ${e(cut(verdict.flags.join('; '), 250))}`);
   return lines.join('\n');
@@ -151,7 +160,8 @@ export class Telegram {
         [{ text: 'Open job', url: row.job.applyUrl }],
         [button(canAutoApply(row.job) ? '✅ Good, fill the form' : '✅ Good match', 'ok', row.key), button('❌ Skip', 'no', row.key)],
         ...(gaps.length ? [[button('➕ I know some of these skills', 'sk', row.key)]] : []),
-        [button('📨 I applied', 'ap', row.key), button('🤝 Get a referral', 'rf', row.key)],
+        [button('📨 I applied', 'ap', row.key)],
+        [button('✉️ Email them', 'em', row.key), button('🤝 Get a referral', 'rf', row.key)],
       ],
     }));
     form.set('document', new Blob([await readFile(row.resume!)], { type: 'application/pdf' }), basename(row.resume!));
@@ -179,7 +189,7 @@ export class Telegram {
     form.set('chat_id', this.#chat);
     form.set('parse_mode', 'HTML');
     form.set('caption', `<b>✋ Ready, but this site wants a person to press Submit</b>\n${jobCaption(row, s).slice(0, 700).replace(/&[^;\s]*$/, '')}\n\nOpen the job, attach this resume, and copy the answers below. Then tap "I applied".`);
-    form.set('reply_markup', JSON.stringify({ inline_keyboard: [[{ text: 'Open job', url: row.job.applyUrl }], [button('📨 I applied', 'ap', row.key), button('❌ Skip', 'no', row.key)], [button('🤝 Get a referral', 'rf', row.key)]] }));
+    form.set('reply_markup', JSON.stringify({ inline_keyboard: [[{ text: 'Open job', url: row.job.applyUrl }], [button('📨 I applied', 'ap', row.key), button('❌ Skip', 'no', row.key)], [button('✉️ Email them', 'em', row.key), button('🤝 Get a referral', 'rf', row.key)]] }));
     form.set('document', new Blob([await readFile(row.resume!)], { type: 'application/pdf' }), basename(row.resume!));
     await this.#call('sendDocument', form);
     // On a phone, one tap copies the text inside <code>.
@@ -198,12 +208,64 @@ export class Telegram {
   sendReferral = (row: Row, profile: Profile, years: number) => this.#call('sendMessage', {
     chat_id: this.#chat, parse_mode: 'HTML',
     text: `🤝 <b>${e(row.job.title.slice(0, 100))} | ${e(row.job.company.slice(0, 60))}</b>\nSend this to one or two people there. Tap it to copy:\n\n<code>${e(referralText(row, profile, years))}</code>`,
-    reply_markup: { inline_keyboard: [[{ text: '👤 Engineers there', url: people(`${row.job.company} software engineer`) }, { text: '👤 Recruiters there', url: people(`${row.job.company} recruiter`) }]] },
+    reply_markup: { inline_keyboard: [[{ text: '👤 Engineers there', url: people(`${row.job.company} software engineer`) }, { text: '👤 Recruiters there', url: people(`${row.job.company} recruiter`) }], [button('✉️ Email them instead', 'em', row.key)]] },
+  });
+
+  /**
+   * An email to send yourself: the resume as a file you can share into Gmail, and the parts to copy.
+   * Telegram cannot open an email app, and Gmail's own compose links only open the inbox on a phone.
+   */
+  async sendEmail(row: Row, profile: Profile, settings: Settings, store: Store): Promise<void> {
+    const { subject, body } = writeEmail(row.job, row.fit.matched, profile, settings);
+    const to = contactIn(row.job, settings.blockedCompanies);
+    const before = sentEmails(store).find((x) => x.key === row.key || (to && x.to === to));
+    const file = row.resume && existsSync(row.resume) ? row.resume : undefined;
+    const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+    const caption = [
+      `✉️ <b>${e(cut(row.job.title, 100))} | ${e(cut(row.job.company, 60))}</b>`,
+      ...(before ? [`⚠️ You already wrote to them about "${e(cut(before.company, 60))}" on ${before.at.slice(0, 10)}. Think twice before you write again.`] : []),
+      to ? `To: <code>${e(to)}</code>${isFreeMail(to) ? '\n⚠️ This is a personal address, not a company one. Check that the company is real, and never pay anyone for a job.' : ''}`
+        : 'The ad gives no address. Find the recruiter or the engineering manager below, and use the address on their profile or the company site. If there is none, send the referral message on LinkedIn instead.',
+      [file ? '1. Open the menu of this file, tap Share, then Gmail. That attaches the resume.' : '1. Attach your resume. The file for this job is gone from the server.',
+        '2. Copy the address, the subject and the text below into it.', '3. Add one line of your own about why this company. It matters more than the rest.', '4. Send it, then tap "I sent it".'].join('\n'),
+    ].join('\n\n');
+    const reply_markup = { inline_keyboard: [
+      [...(to ? [{ text: '📋 Copy address', copy_text: { text: to } }] : []), { text: '📋 Copy subject', copy_text: { text: subject } }],
+      ...(to ? [] : [[{ text: '👤 Recruiters there', url: people(`${row.job.company} recruiter`) }, { text: '👤 Managers there', url: people(`${row.job.company} engineering manager`) }]]),
+      [button('✅ I sent it', 'es', row.key)],
+    ] };
+    if (file) {
+      const form = new FormData();
+      form.set('chat_id', this.#chat);
+      form.set('parse_mode', 'HTML');
+      form.set('caption', caption);
+      form.set('reply_markup', JSON.stringify(reply_markup));
+      form.set('document', new Blob([await readFile(file)], { type: 'application/pdf' }), basename(file));
+      await this.#call('sendDocument', form);
+    } else await this.#call('sendMessage', { chat_id: this.#chat, parse_mode: 'HTML', text: caption, reply_markup });
+    await this.#call('sendMessage', { chat_id: this.#chat, parse_mode: 'HTML', text: `Tap the text to copy it:\n\n<code>${e(body)}</code>` });
+  }
+
+  /** Recent jobs you can still write about. */
+  async offerEmails(store: Store, intro = ''): Promise<void> {
+    const wrote = new Set(sentEmails(store).map((x) => x.key));
+    const rows = (['sent', 'applied'] as const).flatMap((x) => store.list(x))
+      .filter((r) => !wrote.has(r.key) && Date.now() - Date.parse(r.changedAt ?? '') < 14 * 86_400_000)
+      .sort((a, b) => (b.changedAt ?? '').localeCompare(a.changedAt ?? '')).slice(0, 8);
+    const text = rows.length ? 'Which job do you want to write about?' : 'There is no recent job to write about yet. I will send some after the next search.';
+    await this.#call('sendMessage', { chat_id: this.#chat, text: `${intro}${text}`, reply_markup: { inline_keyboard: rows.map((r) => [button(`${r.job.company} | ${r.job.title}`.slice(0, 60), 'em', r.key)]) } });
+  }
+
+  /** Once, five days after you wrote. */
+  remindEmail = (row: Row, profile: Profile, to?: string) => this.#call('sendMessage', {
+    chat_id: this.#chat, parse_mode: 'HTML',
+    text: `✉️ You emailed ${e(row.job.company.slice(0, 60))} about ${e(row.job.title.slice(0, 100))} five days ago. If they have not answered, reply once inside the email you sent${to ? ` to ${e(to)}` : ''}. Tap to copy:\n\n<code>${e(writeFollowUp(row.job, profile))}</code>\n\nI will not remind you about this one again. If you have heard from them:`,
+    reply_markup: { inline_keyboard: results(row.key) },
   });
 
   applied = (row: Row) => this.#call('sendMessage', {
     chat_id: this.#chat, text: `✅ Applied: ${row.job.title} | ${row.job.company}\nWhen you hear back, tap the result so I can learn.`,
-    reply_markup: { inline_keyboard: [[button('🤝 Get a referral', 'rf', row.key)], ...results(row.key)] },
+    reply_markup: { inline_keyboard: [[button('✉️ Email them', 'em', row.key), button('🤝 Get a referral', 'rf', row.key)], ...results(row.key)] },
   });
 
   /** Only for a form that may already have reached the company. */
@@ -421,7 +483,8 @@ export class Telegram {
     }
     if (name === 'questions') {
       if (!(await this.askNext(store, memory, true))) await this.send('I have no open questions for you.');
-    } else if (name === 'auto' && settings) await this.offerMode(store.get('auto_mode') === 'on' ? 'on' : settings.auto.mode === 'on' && !store.get('auto_mode') ? 'on' : 'ask', settings);
+    } else if (name === 'email') await this.offerEmails(store);
+    else if (name === 'auto' && settings) await this.offerMode(store.get('auto_mode') === 'on' ? 'on' : settings.auto.mode === 'on' && !store.get('auto_mode') ? 'on' : 'ask', settings);
     else await this.send(Object.entries(COMMANDS).map(([c, d]) => `/${c}  ${d}`).join('\n'));
     return 0;
   }
@@ -484,6 +547,20 @@ export class Telegram {
       const about = store.find(key);
       if (about && learn?.profile) await this.sendReferral(about, learn.profile, learn.settings?.myYears ?? 0);
       await say(about ? undefined : 'Not found');
+      return 0;
+    }
+
+    if (verb === 'em' || verb === 'es') {
+      const job = store.find(key);
+      if (verb === 'em' && job && learn?.profile && learn.settings) await this.sendEmail(job, learn.profile, learn.settings, store);
+      if (verb === 'es' && job && !store.get(`emailed:${key}`)) {
+        const now: Sent = { key, at: new Date().toISOString(), to: contactIn(job.job, learn?.settings?.blockedCompanies), company: job.job.company };
+        store.set(`emailed:${key}`, JSON.stringify(now));
+        store.vote(key, 1);
+        const n = sentEmails(store).filter((x) => x.at.slice(0, 10) === now.at.slice(0, 10)).length;
+        await this.send(`✉️ Saved: you wrote to ${job.job.company}. I will remind you once, in five days.${n >= EMAILS_A_DAY ? ` That is ${n} emails today, which is enough. More can land you in spam folders.` : ''}`);
+      }
+      await say(job ? undefined : 'Not found');
       return 0;
     }
 

@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { loadAnswers, Memory } from './answers.ts';
 import { apply } from './apply.ts';
 import { autoApply, type AutoResult } from './auto.ts';
+import { dueForReminder, type Sent } from './email.ts';
 import { exportForCloud, importFiles, importSeen } from './cloud.ts';
 import { loadConfig, unknownTags, withMode, type Config } from './config.ts';
 import { askable, gaps, onlyScore, Skills } from './skills.ts';
@@ -289,7 +290,7 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
     console.log(`${ready.length} resumes are in the out folder. Set up Telegram to get them on your phone.`);
   } else {
     const result = await applyAndReport(cfg, dir, store, bot);
-    await followUp(store, bot);
+    await followUp(store, bot, cfg);
     await askGaps(cfg, dir, store, bot);
     const problems = found.errors.length ? ` ${found.errors.length} job sources failed.` : '';
     const left = store.list('matched').length + store.list('ready').length;
@@ -304,13 +305,19 @@ async function run(cfg: Config, dir: string, store: Store, limit: number, useAi:
   }
 }
 
-/** Asks once about old applications, and once a week says what it has learned. */
-async function followUp(store: Store, bot: Telegram, now = Date.now()): Promise<void> {
+/** Asks once about old applications and emails, and once a week says what it has learned. */
+async function followUp(store: Store, bot: Telegram, cfg: Config, now = Date.now()): Promise<void> {
   const DAY = 86_400_000;
   for (const row of store.list('applied')) {
     if (now - Date.parse(row.changedAt ?? '') < 14 * DAY || store.get(`followup:${row.key}`)) continue;
     await bot.followUp(row);
     store.set(`followup:${row.key}`, '1');
+  }
+  for (const sent of store.values('emailed:').map((v) => JSON.parse(v) as Sent)) {
+    if (!dueForReminder(sent, cfg.settings.schedule.timeZone, new Date(now))) continue;
+    const row = store.find(sent.key);
+    if (row && !['interview', 'declined', 'noreply', 'skipped'].includes(row.status)) await bot.remindEmail(row, cfg.profile, sent.to);
+    store.set(`emailed:${sent.key}`, JSON.stringify({ ...sent, reminded: true }));
   }
   if (now - Number(store.get('lesson_at') ?? 0) > 7 * DAY) {
     await bot.send(summary(learn(store.examples())));
@@ -327,6 +334,10 @@ async function whatIsNew(cfg: Config, store: Store, bot: Telegram): Promise<void
     store.set('new_070', '1');
     store.set('run_now', '1');
     await bot.send(`🔧 I was updated. Until now I read only jobs whose form I can fill in, which is a small part of the market. Now I read the other job sites too (Naukri, Foundit, Hirist, LinkedIn and more). There you apply yourself: I send up to ${cfg.settings.manualPerRun} of the best new ones per search, each with a resume made for it.\n\nEvery job also has "🤝 Get a referral": a message to copy, and links to people at that company.\n\nI am searching now.`);
+  }
+  if (!store.get('new_080')) {
+    store.set('new_080', '1');
+    await bot.offerEmails(store, '🔧 I was updated. Every job now has "✉️ Email them": a short email written for that job, with the resume to attach. You read it, add a line of your own and send it from your Gmail. Five days later I remind you once. Three to five good emails a day are enough. Send /email to see this list again.\n\n');
   }
   if (store.get('new_060')) return;
   const back = store.list('sent').filter((r) => r.vote === null && r.verdict.ok && r.resume && existsSync(r.resume) && canAutoApply(r.job) && Date.now() - Date.parse(r.changedAt ?? '') < 5 * 86_400_000);
@@ -357,6 +368,7 @@ async function serveForever(): Promise<void> {
     store.set('hello', '1');
     store.set('new_060', '1');
     store.set('new_070', '1');
+    store.set('new_080', '1');
     const { settings } = loadConfig(dir);
     await bot.offerMode(settings.auto.mode === 'on' ? 'on' : 'ask', settings);
   } else await askGaps(loadConfig(dir), dir, store, bot).catch((e: Error) => console.error(e.message));

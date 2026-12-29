@@ -19,7 +19,7 @@ export const appliedToday = (store: Store) => Number(store.get(`applied:${today(
 /** Why this form must not even be opened, or undefined when it may be. Your tap does not change these. */
 export function holdReason(row: Row, s: Settings, store: Store, now = Date.now()): string | undefined {
   if (s.auto.mode === 'off') return 'Automatic applying is off';
-  if (!canAutoApply(row.job)) return `${row.job.site ?? row.job.source} needs your own account`;
+  if (!canAutoApply(row.job)) return `${row.job.site ?? row.job.source} has no form I can fill in`;
   if (!row.verdict.ok) return row.verdict.reasons[0] ?? 'Failed a hard rule';
   if (s.auto.agencies.some((a) => companyKey(a) === companyKey(row.job.company))) return undefined;
   const recent = (['applied', 'check', 'interview', 'declined', 'noreply'] as const)

@@ -136,6 +136,14 @@ It watches whether the page really sent anything. If nothing left the page, it t
 
 In [Ashby's hiring data](https://www.ashbyhq.com/talent-trends-report/reports/referrals), about 3% of cold applications led to an interview, and about 40% of referrals did. So every job has a **Get a referral** button: a short, true message to copy and links to find people at the company. You choose whom to ask and send it yourself.
 
+## Emails
+
+Every job has an **Email them** button, and `/email` lists recent jobs you can still write about. You get the resume as a file to share into Gmail, and the address, the subject and a short text to copy.
+
+- **The text is true.** It uses only sentences from your profile, passes the same guard as the resume, and never mentions pay.
+- **The address comes from the ad itself.** It is never guessed or collected elsewhere. Addresses for privacy, disability support or reporting fraud are ignored, and a Gmail-type address gets a warning. If the ad has none, you get links to find the right person.
+- **You send it.** Add one line of your own about the company first. After you tap **I sent it**, you are reminded once, five days later, on a working day. It warns you before you write to the same address twice, and says when five a day are enough.
+
 ## How it learns
 
 Every ✅, ❌, interview and rejection is an example. After ten, each trait of a job (a technology, a word in the title, the source) gets its average result, pulled towards zero until there is enough evidence. An interview counts four times as much as a tap. Learning can move a score by at most 15 points and can never switch off a hard rule. `npm run scout -- learned` shows what it knows.
@@ -170,6 +178,7 @@ It does not log in to LinkedIn, Naukri or Indeed, because their terms do not all
 | `src/form.ts` | Reads and fills forms |
 | `src/auto.ts`, `src/submit.ts` | Guardrails, automatic applying and honest success checks |
 | `src/apply.ts` | The hands-on apply session |
+| `src/email.ts` | Writes the email and finds the address in the ad |
 | `src/direct.ts` | Finds the company's own form for a job seen on a board |
 | `src/learn.ts` | Learns from taps and results |
 | `src/skills.ts` | Skills you add from Telegram |
